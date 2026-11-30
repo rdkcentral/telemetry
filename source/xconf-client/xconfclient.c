@@ -637,17 +637,23 @@ static T2ERROR fetchRemoteReportProfileConfiguration(char **configData)
 
     char* remoteUrl = getReportProfileConfigUrl();
     T2Info("URL for Report Profile: %s", remoteUrl);
+    if (remoteUrl == NULL)
+    {
+        T2Error("remoteUrl is NULL\n");
+        return T2ERROR_INVALID_ARGS;
+    }
     CURLUcode rc = CURLUE_OK;
     CURLU *requestURL = curl_url();
     if (NULL != requestURL)
     {
         //T2Debug("%s remoteUrl::%s\n", __FUNCTION__, remoteUrl);
-        rc = curl_url_set(requestURL, CURLUPART_URL, configURL, 0);
+        rc = curl_url_set(requestURL, CURLUPART_URL, remoteUrl, 0);
         if(rc != CURLUE_OK)
         {
-            T2Error("T2: Curl unable to set config url %s\n",  configURL);
+            T2Error("T2: Curl unable to set config url %s\n", remoteUrl);
             T2_CURL_ERRROR(rc);
             curl_url_cleanup(requestURL);
+            free(remoteUrl);
             return ret;
         }
         if(T2ERROR_SUCCESS == appendRequestParams(requestURL))

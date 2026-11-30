@@ -36,7 +36,8 @@ typedef enum
     MTYPE_NONE,
     MTYPE_COUNTER,
     MTYPE_ABSOLUTE,
-    MTYPE_ACCUMULATE
+    MTYPE_ACCUMULATE,
+    MTYPE_SSV
 } MarkerType;
 
 typedef enum

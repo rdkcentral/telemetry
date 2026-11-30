@@ -841,6 +841,71 @@ advance_to_next_pattern:
     return 0;
 }
 
+/**
+ * Collect one suffix per matching line, oldest log first, as a single SSV string.
+ * Unlike accumulate, SSV has no MAX_ACCUMULATE sample limit.
+ */
+static int getSSVPatternMatch(FileDescriptor* fileDescriptor, GrepMarker* marker)
+{
+    if (!fileDescriptor || !marker || !marker->searchString || !*marker->searchString)
+    {
+        return -1;
+    }
+
+    const size_t patlen = strlen(marker->searchString);
+    size_t used = marker->u.markerValue ? strlen(marker->u.markerValue) : 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        const char* buffer = i == 0 ? fileDescriptor->rfaddr : fileDescriptor->cfaddr;
+        const size_t length = i == 0 ? fileDescriptor->rf_map_size : fileDescriptor->cf_map_size;
+        if (!buffer || !length)
+        {
+            continue;
+        }
+        const char* limit = buffer + length;
+        while (buffer < limit)
+        {
+            const char* end = memchr(buffer, '\n', (size_t)(limit - buffer));
+            if (!end)
+            {
+                end = limit;
+            }
+            const char* found = strnstr(buffer, marker->searchString, (size_t)(end - buffer));
+            if (found)
+            {
+                const char* value = found + patlen;
+                const size_t size = (size_t)(end - value);
+                /* Match the integration collector's empty-value handling. */
+                if (size && !(size == 1 && isspace((unsigned char)*value)))
+                {
+                    const size_t separator = used ? 1 : 0;
+                    if (used > (size_t)-1 - separator - 1 ||
+                        size > (size_t)-1 - used - separator - 1)
+                    {
+                        return -1;
+                    }
+                    char* appended = realloc(marker->u.markerValue, used + separator + size + 1);
+                    if (!appended)
+                    {
+                        T2Error("Unable to allocate grep SSV value\n");
+                        return -1;
+                    }
+                    marker->u.markerValue = appended;
+                    if (separator)
+                    {
+                        appended[used++] = ';';
+                    }
+                    memcpy(appended + used, value, size);
+                    used += size;
+                    appended[used] = '\0';
+                }
+            }
+            buffer = end < limit ? end + 1 : limit;
+        }
+    }
+    return 0;
+}
+
 static int processPatternWithOptimizedFunction(GrepMarker* marker, FileDescriptor* filedescriptor)
 {
     // Sanitize the input
@@ -862,6 +927,10 @@ static int processPatternWithOptimizedFunction(GrepMarker* marker, FileDescripto
     {
         //Get MAX_ACCUMULATE number of occurrences of the pattern in the memory-mapped data
         getAccumulatePatternMatch(filedescriptor, marker);
+    }
+    else if (mType == MTYPE_SSV)
+    {
+        return getSSVPatternMatch(filedescriptor, marker);
     }
     else /* MTYPE_ABSOLUTE */
     {

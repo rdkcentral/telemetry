@@ -200,7 +200,10 @@ static T2ERROR getCCSPParamVal(const char* paramName, char **paramValue)
 
 static void rBusInterface_Uninit( )
 {
-    rbus_close(bus_handle);
+    if(bus_handle)
+    {
+        rbus_close(bus_handle);
+    }
 }
 
 static T2ERROR initMessageBus( )

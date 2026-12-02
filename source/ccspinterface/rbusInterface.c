@@ -42,7 +42,7 @@
 
 #define NUM_PROFILE_ELEMENTS 7
 
-#define RBUS_METHOD_TIMEOUT 10
+#define RBUS_METHOD_TIMEOUT 30
 #define MAX_REPORT_TIMEOUT 50
 
 static rbusHandle_t t2bus_handle;
@@ -979,6 +979,7 @@ void publishReportUploadStatus(char* status)
     if(!status)
     {
         T2Error("%s received NULL argument.\n", __FUNCTION__);
+        pthread_mutex_unlock(&asyncMutex);  // FIX: Unlock mutex to prevent deadlock on early return
         T2Debug("--OUT %s\n", __FUNCTION__);
         return ;
     }
@@ -986,6 +987,7 @@ void publishReportUploadStatus(char* status)
     if(!onDemandReportCallBackHandler)
     {
         T2Error("%s onDemandReportCallBackHandler is NULL.\n", __FUNCTION__);
+        pthread_mutex_unlock(&asyncMutex);  // FIX: Unlock mutex to prevent deadlock on early return
         T2Debug("--OUT %s\n", __FUNCTION__);
         return ;
     }
@@ -1049,6 +1051,12 @@ static rbusError_t dcmOnDemandMethodHandler(rbusHandle_t handle, char const* met
             if(NULL != asyncCallBackHandle)
             {
                 onDemandReportCallBackHandler = asyncCallBackHandle ;
+            }
+            else
+            {
+                T2Warning("asyncCallBackHandle is NULL - report will execute but status callback will not be sent\n");
+                // Unlock mutex immediately since no callback handler to send response
+                pthread_mutex_unlock(&asyncMutex);
             }
         }
         else

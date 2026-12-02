@@ -19,9 +19,16 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <fcntl.h>
+#include <fstream>
+#include <future>
 #include <string>
 #include <thread>                                                                                         
 #include <chrono> 
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utility>
+#include <vector>
 
 extern "C" {
 #include "t2markers.h"
@@ -56,6 +63,37 @@ SystemMock* g_systemMock = nullptr;
 FileMock* g_fileIOMock = nullptr;
 rdklogMock* m_rdklogMock = nullptr;
 t2markersMock* g_t2markersMock = nullptr;
+
+class ScopedFileMockBypass {
+public:
+    ScopedFileMockBypass() : mock_(g_fileIOMock)
+    {
+        g_fileIOMock = nullptr;
+    }
+
+    ~ScopedFileMockBypass()
+    {
+        g_fileIOMock = mock_;
+    }
+
+    FileMock* mock() const
+    {
+        return mock_;
+    }
+
+    void enableMock()
+    {
+        g_fileIOMock = mock_;
+    }
+
+    void disableMock()
+    {
+        g_fileIOMock = nullptr;
+    }
+
+private:
+    FileMock* mock_;
+};
 
 // Test fixture for telemetry_busmessage_sender
 class t2markersTestFixture : public ::testing::Test {
@@ -309,5 +347,115 @@ TEST_F(t2markersTestFixture, T2ER_StopDispatchThread_success_after_init)
 TEST_F(t2markersTestFixture, T2ER_Uninit_after_stop_dispatch_thread)
 {
     T2ER_Uninit();
+}
+
+TEST_F(t2markersTestFixture, T2ER_FlushCache_ReadsLongAndUnterminatedLines)
+{
+    ScopedFileMockBypass fileMockBypass;
+    const std::string longMarker = "long_cache_marker";
+    const std::string shortMarker = "short_cache_marker";
+    const std::string longValue(300, 'x');
+    const std::string shortValue = "short_value";
+
+    std::remove(T2_CACHE_FILE);
+    ASSERT_EQ(T2ERROR_SUCCESS, initT2MarkerComponentMap());
+    ASSERT_EQ(T2ERROR_SUCCESS, addT2EventMarker(longMarker.c_str(), "test", "profile", 0));
+    ASSERT_EQ(T2ERROR_SUCCESS, addT2EventMarker(shortMarker.c_str(), "test", "profile", 0));
+
+    std::ofstream cache(T2_CACHE_FILE);
+    ASSERT_TRUE(cache.good());
+    cache << longMarker << "<#=#>" << longValue << '\n'
+          << shortMarker << "<#=#>" << shortValue;
+    cache.close();
+    ASSERT_TRUE(cache.good());
+
+    EXPECT_CALL(*g_t2markersMock, isRbusEnabled())
+        .WillOnce(Return(false));
+    EXPECT_CALL(*g_t2markersMock, registerForTelemetryEvents(_))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+    ASSERT_EQ(T2ERROR_SUCCESS, T2ER_Init());
+
+    std::promise<void> eventsReceived;
+    std::future<void> eventsReceivedFuture = eventsReceived.get_future();
+    std::vector<std::pair<std::string, std::string>> received;
+    EXPECT_CALL(*g_t2markersMock, ReportProfiles_storeMarkerEvent(_, _))
+        .Times(2)
+        .WillRepeatedly(Invoke([&](char*, T2Event* event) {
+            received.emplace_back(event->name, event->value);
+            if (received.size() == 2)
+            {
+                eventsReceived.set_value();
+            }
+            return T2ERROR_SUCCESS;
+        }));
+
+    ASSERT_EQ(T2ERROR_SUCCESS, T2ER_StartDispatchThread());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(T2ERROR_SUCCESS, T2ER_StopDispatchThread());
+    EXPECT_FALSE(std::ifstream(T2_CACHE_FILE).good());
+
+    ASSERT_EQ(T2ERROR_SUCCESS, T2ER_StartDispatchThread());
+    if (eventsReceivedFuture.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+    {
+        T2ER_StopDispatchThread();
+        T2ER_Uninit();
+        clearT2MarkerComponentMap();
+        destroyT2MarkerComponentMap();
+        FAIL() << "Timed out waiting for cached events to be dispatched";
+        return;
+    }
+    eventsReceivedFuture.get();
+
+    EXPECT_EQ((std::vector<std::pair<std::string, std::string>>{
+                  {longMarker, longValue},
+                  {shortMarker, shortValue}}),
+              received);
+    EXPECT_EQ(T2ERROR_SUCCESS, T2ER_StopDispatchThread());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    T2ER_Uninit();
+    clearT2MarkerComponentMap();
+    destroyT2MarkerComponentMap();
+}
+
+TEST_F(t2markersTestFixture, T2ER_FlushCache_RetainsFileOnReadError)
+{
+    ScopedFileMockBypass fileMockBypass;
+    std::remove(T2_CACHE_FILE);
+
+    std::ofstream cache(T2_CACHE_FILE);
+    ASSERT_TRUE(cache.good());
+    cache << "cache_marker<#=#>cache_value\n";
+    cache.close();
+    ASSERT_TRUE(cache.good());
+
+    EXPECT_CALL(*g_t2markersMock, isRbusEnabled())
+        .WillOnce(Return(false));
+    EXPECT_CALL(*g_t2markersMock, registerForTelemetryEvents(_))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+    ASSERT_EQ(T2ERROR_SUCCESS, T2ER_Init());
+    ASSERT_EQ(T2ERROR_SUCCESS, T2ER_StartDispatchThread());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    int cacheFd = open(T2_CACHE_FILE, O_RDONLY);
+    ASSERT_NE(-1, cacheFd);
+    fileMockBypass.enableMock();
+    EXPECT_CALL(*fileMockBypass.mock(), open(StrEq(T2_CACHE_FILE), _))
+        .WillOnce(Return(cacheFd));
+    EXPECT_CALL(*fileMockBypass.mock(), fstat(cacheFd, _))
+        .WillOnce(Invoke([](int, struct stat* fileStat) {
+            fileStat->st_mode = S_IFREG | S_IRUSR | S_IWUSR;
+            fileStat->st_uid = geteuid();
+            return 0;
+        }));
+    EXPECT_CALL(*fileMockBypass.mock(), getline(_, _, _))
+        .WillOnce(Invoke([&](char**, size_t*, FILE*) {
+            fileMockBypass.disableMock();
+            return static_cast<ssize_t>(-1);
+        }));
+
+    EXPECT_EQ(T2ERROR_SUCCESS, T2ER_StopDispatchThread());
+    EXPECT_TRUE(std::ifstream(T2_CACHE_FILE).good());
+    T2ER_Uninit();
+    std::remove(T2_CACHE_FILE);
 }
 

@@ -40,7 +40,7 @@ int openSecureFileNoFollow(const char *path, int flags, mode_t mode)
         return -1;
     }
 
-    fd = open(path, flags | O_NOFOLLOW, mode);
+    fd = open(path, flags | O_NOFOLLOW | O_NONBLOCK, mode);
     if (fd < 0)
     {
         T2Error("Unable to safely open %s: %s\n", path, strerror(errno));
@@ -48,16 +48,9 @@ int openSecureFileNoFollow(const char *path, int flags, mode_t mode)
     }
 
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid())
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
     {
-        T2Error("Refusing to use unsafe file: %s\n", path);
-        close(fd);
-        return -1;
-    }
-
-    if (fchmod(fd, S_IRUSR | S_IWUSR) != 0)
-    {
-        T2Error("Unable to set 0600 permissions on %s: %s\n", path, strerror(errno));
+        T2Error("Refusing to use non-regular file: %s\n", path);
         close(fd);
         return -1;
     }
@@ -76,6 +69,21 @@ int openSecureTempFile(const char *path, bool truncateExisting)
     int fd = openSecureFileNoFollow(path, flags, S_IRUSR | S_IWUSR);
     if (fd < 0)
     {
+        return -1;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_uid != geteuid())
+    {
+        T2Error("Refusing to use temp file not owned by this user: %s\n", path);
+        close(fd);
+        return -1;
+    }
+
+    if (fchmod(fd, S_IRUSR | S_IWUSR) != 0)
+    {
+        T2Error("Unable to set 0600 permissions on %s: %s\n", path, strerror(errno));
+        close(fd);
         return -1;
     }
 

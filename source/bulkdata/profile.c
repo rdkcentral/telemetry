@@ -1082,10 +1082,10 @@ T2ERROR Profile_storeMarkerEvent(const char *profileName, T2Event *eventInfo)
         pthread_rwlock_unlock(&profileListLock);
         return T2ERROR_FAILURE;
     }
-    pthread_rwlock_unlock(&profileListLock);
     if(!profile->enable)
     {
         T2Warning("Profile : %s is disabled, ignoring the event\n", profileName);
+        pthread_rwlock_unlock(&profileListLock);
         return T2ERROR_FAILURE;
     }
     size_t eventIndex = 0;
@@ -1236,11 +1236,13 @@ T2ERROR Profile_storeMarkerEvent(const char *profileName, T2Event *eventInfo)
     }
     else
     {
+        pthread_rwlock_unlock(&profileListLock);
         T2Error("Event name : %s value : %s\n", eventInfo->name, eventInfo->value);
         T2Error("Event doens't match any marker information, shouldn't come here\n");
         return T2ERROR_FAILURE;
     }
 
+    pthread_rwlock_unlock(&profileListLock);
     T2Debug("%s --out\n", __FUNCTION__);
     return T2ERROR_SUCCESS;
 }

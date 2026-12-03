@@ -39,6 +39,7 @@
 #define MESSAGE_DELIMITER "<#=#>"
 #define MAX_EVENT_NAME_LEN 256
 #define MAX_EVENT_VALUE_LEN 4096
+#define MAX_CACHE_LINE_LEN (MAX_EVENT_NAME_LEN + sizeof(MESSAGE_DELIMITER) - 1 + MAX_EVENT_VALUE_LEN)
 
 static queue_t *eQueue = NULL;
 static bool EREnabled = false;
@@ -499,28 +500,40 @@ static T2ERROR flushCacheFromFile(void)
     T2Debug("%s ++in\n", __FUNCTION__);
     FILE *fp;
     char *telemetry_data = NULL;
-    size_t data_capacity = 0;
-    ssize_t data_len;
+    const size_t data_capacity = MAX_CACHE_LINE_LEN + 2; // room for '\n' and NUL
+    size_t data_len;
     int read_error = 0;
 
     int cache_fd = openSecureFileNoFollow(T2_CACHE_FILE, O_RDONLY, 0);
     if(cache_fd >= 0)
     {
         fp = fdopen(cache_fd, "r");
-        if(fp)
+        telemetry_data = fp ? (char *) malloc(data_capacity) : NULL;
+        if(fp && telemetry_data)
         {
-            while((data_len = getline(&telemetry_data, &data_capacity, fp)) != -1)
+            while(fgets(telemetry_data, (int) data_capacity, fp) != NULL)
             {
+                data_len = strlen(telemetry_data);
                 if(data_len > 0 && telemetry_data[data_len - 1] == '\n' )
                 {
                     telemetry_data[data_len - 1] = '\0' ;
+                }
+                else if(data_len == data_capacity - 1)
+                {
+                    int ch;
+                    T2Warning("Dropping oversized cache record\n");
+                    while((ch = fgetc(fp)) != '\n' && ch != EOF)
+                    {
+                        ;
+                    }
+                    continue;
                 }
 
                 T2Debug("T2: Sending cache event : %s\n", telemetry_data);
                 T2ER_PushDataWithDelim(telemetry_data, NULL);
             }
 
-            //If getline() returned -1. Confirm whether this was normal EOF or a read failure
+            //If fgets() returned NULL. Confirm whether this was normal EOF or a read failure
             if(ferror(fp) || !feof(fp))
             {
                 read_error = 1;
@@ -540,8 +553,16 @@ static T2ERROR flushCacheFromFile(void)
         }
         else
         {
-            close(cache_fd);
-            T2Debug("fdopen failed for %s\n", T2_CACHE_FILE);
+            free(telemetry_data);
+            if(fp)
+            {
+                fclose(fp);
+            }
+            else
+            {
+                close(cache_fd);
+            }
+            T2Debug("fdopen or buffer allocation failed for %s\n", T2_CACHE_FILE);
         }
     }
     else

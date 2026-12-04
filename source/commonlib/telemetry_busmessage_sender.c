@@ -358,7 +358,7 @@ void *cacheEventToFile(void *arg)
         return NULL;
     }
 
-    int cache_fd = openSecureFileNoFollow(T2_CACHE_FILE, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    int cache_fd = openSecureFileNoFollow(T2_CACHE_FILE, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (cache_fd < 0)
     {
         EVENT_ERROR("%s: File open error %s\n", __FUNCTION__, T2_CACHE_FILE);

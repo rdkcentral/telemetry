@@ -1123,6 +1123,15 @@ T2ERROR encodeGrepResultInJSON(cJSON *valArray, Vector *grepMarkerList)
             }
             break;
 
+        case MTYPE_SSV:
+            /* The integration collector omits a sole zero value. */
+            if(grepMarker->u.markerValue && strcmp(grepMarker->u.markerValue, "0") == 0)
+            {
+                free(grepMarker->u.markerValue);
+                grepMarker->u.markerValue = NULL;
+                break;
+            }
+            /* Fall through: SSV uses the community string encoder and reset. */
         case MTYPE_ABSOLUTE:
         default:
             if(grepMarker->u.markerValue != NULL)

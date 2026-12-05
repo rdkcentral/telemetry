@@ -418,6 +418,11 @@ static T2ERROR addParameter(Profile *profile, const char* name, const char* ref,
                 gMarker->mType = MTYPE_COUNTER;
                 gMarker->u.count = 0;
             }
+            else if (0 == strcmp(use, "ssv"))
+            {
+                gMarker->mType = MTYPE_SSV;
+                gMarker->u.markerValue = NULL;
+            }
             else if (0 == strcmp(use, "accumulate"))
             {
                 gMarker->mType = MTYPE_ACCUMULATE;

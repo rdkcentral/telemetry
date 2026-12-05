@@ -489,7 +489,7 @@ void freeGMarker(void *data)
         {
             free(gMarker->paramType);
         }
-        if(gMarker->mType == MTYPE_ABSOLUTE && gMarker->u.markerValue)
+        if((gMarker->mType == MTYPE_ABSOLUTE || gMarker->mType == MTYPE_SSV) && gMarker->u.markerValue)
         {
             free(gMarker->u.markerValue);
         }

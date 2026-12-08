@@ -40,7 +40,7 @@ static char * getProfileParameter(Profile * profile, const char *ref)
     char *pValue = "NULL";
     char *pName = strrchr(ref, '.') + 1;
 
-    pValue = (char*) calloc(MAX_STATIC_PROP_VAL_LEN, sizeof(char));
+    pValue = (char*) calloc(MAX_STATIC_PROP_VAL_LEN+1, sizeof(char));
     if( pValue == NULL)
     {
         T2Error("Unable to allocate memory for profile parameter value \n");

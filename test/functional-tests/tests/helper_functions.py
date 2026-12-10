@@ -75,10 +75,22 @@ def run_shell_command(command):
     return result.stdout.strip()
 
 def kill_telemetry(signal: int=9):
+    coverage_mode = bool(os.environ.get("T2_COVERAGE_MODE"))
+    # SIGKILL skips the exit path that flushes gcov counters.
+    if coverage_mode and signal == 9:
+        signal = 15
     print(f"Recived Signal to kill telemetry2_0 {signal} with pid {get_pid('telemetry2_0')}")
     resp = subprocess.run(f"kill -{signal} {get_pid('telemetry2_0')}", shell=True, capture_output=True)
     print(resp.stdout.decode('utf-8'))
     print(resp.stderr.decode('utf-8'))
+    if coverage_mode and signal == 15:
+        # A second SIGTERM during shutdown triggers _exit(1) and loses counters, so wait instead.
+        for _ in range(30):
+            if get_pid('telemetry2_0') == "":
+                break
+            time.sleep(1)
+        else:
+            subprocess.run(f"kill -9 {get_pid('telemetry2_0')}", shell=True)
     return ""
 """
 def sigterm_telemetry(pid:str):

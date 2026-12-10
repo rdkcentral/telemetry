@@ -31,4 +31,14 @@ export CFLAGS=" ${DEBUG_CFLAGS} -I${INSTALL_DIR}/include/rtmessage -I${INSTALL_D
 
 export LDFLAGS="-L/usr/lib/x86_64-linux-gnu -lglib-2.0"
 
-./configure --prefix=${INSTALL_DIR} --enable-rdkcertselector=yes --enable-dynamic-table-support=yes && make && make install
+# Set T2_COVERAGE_MODE=1 to build with gcov instrumentation for L2 line coverage.
+if [ -n "$T2_COVERAGE_MODE" ]; then
+    export CFLAGS="${CFLAGS} -g -O0 --coverage -DT2_L2_COVERAGE"
+    export LDFLAGS="${LDFLAGS} --coverage"
+fi
+
+./configure --prefix=${INSTALL_DIR} --enable-rdkcertselector=yes --enable-dynamic-table-support=yes || exit 1
+if [ -n "$T2_COVERAGE_MODE" ]; then
+    make clean || exit 1
+fi
+make && make install

@@ -43,8 +43,7 @@ def test_second_telemetry_instance_is_not_started():
 
 
 def test_tear_down():
-    command_to_stop = "kill -9 `pidof telemetry2_0`"
-    run_shell_command(command_to_stop)
+    kill_telemetry(9)
     command_to_get_pid = "pidof telemetry2_0"
     pid = run_shell_command(command_to_get_pid)
     assert pid == ""

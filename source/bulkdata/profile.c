@@ -1177,6 +1177,126 @@ T2ERROR Profile_storeMarkerEvent(const char *profileName, T2Event *eventInfo)
             break;
         }
 
+        case MTYPE_SSV:
+        {
+            const char *safeValue = (eventInfo->value != NULL) ? eventInfo->value : "";
+            T2Debug("Marker type is SSV Event Value : %s\n", safeValue);
+            if(!lookupEvent->reportEmptyParam && (safeValue[0] == '\0' || safeValue[0] == ' ' || strncmp(safeValue, "NULL", 4) == 0))
+            {
+                T2Debug("Skipping empty/null subscribe marker value for %s\n", lookupEvent->markerName);
+                break;
+            }
+            size_t ssvCount = countSSVValues(lookupEvent->u.ssvValues);
+            T2Debug("Current SSV string size: %zu\n", ssvCount);
+
+            if(ssvCount < MAX_SSV)
+            {
+                char *newValue = NULL;
+                if(ssvCount == 0)
+                {
+                    newValue = strdup(safeValue);
+                    if(newValue == NULL)
+                    {
+                        T2Error("Failed to allocate memory for ssvValues\n");
+                        break;
+                    }
+                    if(lookupEvent->u.ssvValues != NULL)
+                    {
+                        free(lookupEvent->u.ssvValues);
+                    }
+                }
+                else
+                {
+                    size_t existingLen = strlen(lookupEvent->u.ssvValues);
+                    size_t valueLen = strlen(safeValue);
+                    if(existingLen > (size_t)-1 - valueLen - 2)
+                    {
+                        T2Error("SSV string size overflow for %s\n", lookupEvent->markerName);
+                        break;
+                    }
+                    size_t newSize = existingLen + valueLen + 2;
+                    newValue = (char *)malloc(newSize);
+                    if(newValue == NULL)
+                    {
+                        T2Error("Failed to allocate memory for ssvValues update\n");
+                        break;
+                    }
+                    snprintf(newValue, newSize, "%s;%s", lookupEvent->u.ssvValues, safeValue);
+                    free(lookupEvent->u.ssvValues);
+                }
+                lookupEvent->u.ssvValues = newValue;
+                size_t newCount = countSSVValues(lookupEvent->u.ssvValues);
+                T2Debug("Successfully added value to SSV string. New size: %zu\n", newCount);
+
+                if(lookupEvent->reportTimestampParam == REPORTTIMESTAMP_UNIXEPOCH)
+                {
+                    timestamp = time(NULL);
+                    snprintf(timebuf, sizeof(timebuf), "%ld", (long)timestamp);
+                    if(lookupEvent->markerName_CT == NULL)
+                    {
+                        if(lookupEvent->alias != NULL)
+                        {
+                            snprintf(buf, MAX_LEN, "%s_CT", lookupEvent->alias);
+                        }
+                        else
+                        {
+                            snprintf(buf, MAX_LEN, "%s_CT", lookupEvent->markerName);
+                        }
+                        lookupEvent->markerName_CT = strdup(buf);
+                    }
+
+                    if(lookupEvent->ssvValuesTimestamp == NULL || lookupEvent->ssvValuesTimestamp[0] == '\0')
+                    {
+                        char *newTimestampStr = strdup(timebuf);
+                        if(newTimestampStr != NULL)
+                        {
+                            free(lookupEvent->ssvValuesTimestamp);
+                            lookupEvent->ssvValuesTimestamp = newTimestampStr;
+                        }
+                        else
+                        {
+                            T2Error("Failed to allocate memory for ssvValuesTimestamp\n");
+                        }
+                    }
+                    else
+                    {
+                        size_t tsExistingLen = strlen(lookupEvent->ssvValuesTimestamp);
+                        size_t tsLen = strlen(timebuf);
+                        if(tsExistingLen <= (size_t)-1 - tsLen - 2)
+                        {
+                            size_t tsSize = tsExistingLen + tsLen + 2;
+                            char *newTimestampStr = (char *)malloc(tsSize);
+                            if(newTimestampStr != NULL)
+                            {
+                                snprintf(newTimestampStr, tsSize, "%s;%s", lookupEvent->ssvValuesTimestamp, timebuf);
+                                free(lookupEvent->ssvValuesTimestamp);
+                                lookupEvent->ssvValuesTimestamp = newTimestampStr;
+                            }
+                            else
+                            {
+                                T2Error("Failed to allocate memory for ssvValuesTimestamp update\n");
+                            }
+                        }
+                        else
+                        {
+                            T2Error("SSV timestamp string size overflow for %s\n", lookupEvent->markerName);
+                        }
+                    }
+                    T2Debug("Updated ssvValuesTimestamp to: %s\n", lookupEvent->ssvValuesTimestamp ? lookupEvent->ssvValuesTimestamp : "NULL");
+                }
+
+                if(newCount == MAX_SSV)
+                {
+                    T2Warning("Max size of the SSV string has been reached. Ignore new value if any.\n");
+                }
+            }
+            else
+            {
+                T2Warning("Max size of the SSV string has been reached. Ignore new value if any.\n");
+            }
+            break;
+        }
+
         case MTYPE_ABSOLUTE:
         default:
         {

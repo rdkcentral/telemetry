@@ -43,6 +43,7 @@
 #define MT_TR181PATAM_PATTERN_LENGTH 13
 #define SPLITMARKER_SUFFIX  "_split"
 #define ACCUMULATE_MARKER_SUFFIX  "_accum"
+#define SSV_MARKER_SUFFIX  "_ssv"
 #define MAX_PARAM_LEN 15
 
 static int getScheduleInSeconds(const char* cronPattern)
@@ -84,6 +85,7 @@ static T2ERROR addParameter(ProfileXConf *profile, const char* name, const char*
     {
         char *splitSuffix = NULL;
         char *accumulateSuffix = NULL;
+        char *ssvSuffix = NULL;
         // T2Debug("Adding Event Marker :: Param/Marker Name : %s ref/pattern/Comp : %s skipFreq : %d\n", name, ref, skipFreq);
         EventMarker *eMarker = (EventMarker *)malloc(sizeof(EventMarker));
         memset(eMarker, 0, sizeof(EventMarker));
@@ -92,6 +94,7 @@ static T2ERROR addParameter(ProfileXConf *profile, const char* name, const char*
         eMarker->regexParam = NULL;
         splitSuffix = strstr(name, SPLITMARKER_SUFFIX);
         accumulateSuffix = strstr(name, ACCUMULATE_MARKER_SUFFIX);
+        ssvSuffix = strstr(name, SSV_MARKER_SUFFIX);
         if(splitSuffix != NULL && strcmp(splitSuffix, SPLITMARKER_SUFFIX) == 0)
         {
             eMarker->mType = (MarkerType)MTYPE_XCONF_ABSOLUTE;
@@ -101,6 +104,12 @@ static T2ERROR addParameter(ProfileXConf *profile, const char* name, const char*
         {
             eMarker->mType = (MarkerType)MTYPE_XCONF_ACCUMULATE;
             Vector_Create(&eMarker->u.accumulatedValues);
+        }
+        else if(ssvSuffix != NULL && strcmp(ssvSuffix, SSV_MARKER_SUFFIX) == 0)
+        {
+            eMarker->mType = (MarkerType)MTYPE_XCONF_SSV;
+            eMarker->u.ssvValues = NULL;
+            eMarker->ssvValuesTimestamp = NULL;
         }
         else
         {

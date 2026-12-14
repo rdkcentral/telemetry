@@ -257,6 +257,7 @@ static T2ERROR addParameter(Profile *profile, const char* name, const char* ref,
             T2Error("Unable to allocate memory for EventMarker \n");
             return T2ERROR_FAILURE;
         }
+        memset(eMarker, 0, sizeof(EventMarker));
         eMarker->markerName = strdup(name);
         eMarker->compName = strdup(ref);
         if(fileName)
@@ -296,6 +297,12 @@ static T2ERROR addParameter(Profile *profile, const char* name, const char* ref,
             {
                 Vector_Create(&eMarker->accumulatedTimestamp);
             }
+        }
+        else if (0 == strcmp(use, "ssv"))
+        {
+            eMarker->mType = MTYPE_SSV;
+            eMarker->u.ssvValues = NULL;
+            eMarker->ssvValuesTimestamp = NULL;
         }
         else
         {

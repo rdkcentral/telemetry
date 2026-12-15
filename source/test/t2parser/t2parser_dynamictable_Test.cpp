@@ -1607,6 +1607,165 @@ TEST_F(DynamicTableTestFixture, Coverage_BuildFullPath_Overflow)
     SUCCEED();
 }
 
+// The tests above omit Hash/HTTP, so processConfiguration rejects them before table parsing.
+static std::string makeValidProfileJson(const std::string& parameterArray)
+{
+    return std::string(R"({
+        "Description": "Valid Table Profile",
+        "Version": "1",
+        "Protocol": "HTTP",
+        "EncodingType": "JSON",
+        "ReportingInterval": 60,
+        "Hash": "hash-valid-1",
+        "HTTP": { "URL": "https://upload.example.com/report", "Compression": "None", "Method": "POST" },
+        "JSONEncoding": { "ReportFormat": "NameValuePair", "ReportTimestamp": "None" },
+        "Parameter": )") + parameterArray + "}";
+}
+
+TEST_F(DynamicTableTestFixture, ValidProfile_TableIndexExpandsAndNestedParamsGetWildcardPaths)
+{
+    std::string config = makeValidProfileJson(R"([
+        {
+            "type": "dataModelTable",
+            "reference": "Device.WiFi.AccessPoint.",
+            "index": "1-2, 4, 4",
+            "Parameter": [
+                { "type": "dataModel", "reference": "Enable" },
+                {
+                    "type": "dataModelTable",
+                    "reference": "AssociatedDevice.",
+                    "Parameter": [ { "type": "dataModel", "reference": "MACAddress" } ]
+                }
+            ]
+        }
+    ])");
+
+    char* configData = strdup(config.c_str());
+    Profile* profile = nullptr;
+
+    ASSERT_EQ(T2ERROR_SUCCESS, processConfiguration(&configData, const_cast<char*>("ValidIndexTable"), nullptr, &profile));
+    ASSERT_NE(profile, nullptr);
+
+    // Range 1-2 plus single 4; the repeated 4 is de-duplicated.
+    ASSERT_EQ(Vector_Size(profile->paramList), (size_t)3);
+    EXPECT_STREQ(((Param*)Vector_At(profile->paramList, 0))->name, "Device.WiFi.AccessPoint.1.");
+    EXPECT_STREQ(((Param*)Vector_At(profile->paramList, 1))->name, "Device.WiFi.AccessPoint.2.");
+    EXPECT_STREQ(((Param*)Vector_At(profile->paramList, 2))->name, "Device.WiFi.AccessPoint.4.");
+
+    ASSERT_NE(profile->dataModelTableList, nullptr);
+    ASSERT_EQ(Vector_Size(profile->dataModelTableList), (size_t)1);
+    DataModelTable* table = (DataModelTable*)Vector_At(profile->dataModelTableList, 0);
+    EXPECT_STREQ(table->reference, "Device.WiFi.AccessPoint.");
+    ASSERT_EQ(Vector_Size(table->paramList), (size_t)2);
+    EXPECT_STREQ(((DataModelParam*)Vector_At(table->paramList, 0))->name, "Device.WiFi.AccessPoint.*.Enable");
+    EXPECT_STREQ(((DataModelParam*)Vector_At(table->paramList, 1))->name, "Device.WiFi.AccessPoint.*.AssociatedDevice.*.MACAddress");
+
+    freeProfile(profile);
+    free(configData);
+}
+
+TEST_F(DynamicTableTestFixture, ValidProfile_TableWithoutIndex_ReportsWholeTableReference)
+{
+    std::string config = makeValidProfileJson(R"([
+        {
+            "type": "dataModelTable",
+            "reference": "Device.WiFi.Radio.",
+            "Parameter": [ { "type": "dataModel", "reference": "Channel" } ]
+        }
+    ])");
+
+    char* configData = strdup(config.c_str());
+    Profile* profile = nullptr;
+
+    ASSERT_EQ(T2ERROR_SUCCESS, processConfiguration(&configData, const_cast<char*>("ValidNoIndexTable"), nullptr, &profile));
+    ASSERT_NE(profile, nullptr);
+
+    ASSERT_EQ(Vector_Size(profile->paramList), (size_t)1);
+    EXPECT_STREQ(((Param*)Vector_At(profile->paramList, 0))->name, "Device.WiFi.Radio.");
+
+    ASSERT_EQ(Vector_Size(profile->dataModelTableList), (size_t)1);
+    DataModelTable* table = (DataModelTable*)Vector_At(profile->dataModelTableList, 0);
+    EXPECT_EQ(table->index, nullptr);
+    ASSERT_EQ(Vector_Size(table->paramList), (size_t)1);
+    EXPECT_STREQ(((DataModelParam*)Vector_At(table->paramList, 0))->name, "Device.WiFi.Radio.*.Channel");
+
+    freeProfile(profile);
+    free(configData);
+}
+
+extern "C" T2ERROR addParameterMsgpack_marker_config(Profile* profile, msgpack_object* value_map);
+
+static void packStr(msgpack_packer* pk, const char* s)
+{
+    msgpack_pack_str(pk, strlen(s));
+    msgpack_pack_str_body(pk, s, strlen(s));
+}
+
+static void packTypeRef(msgpack_packer* pk, const char* type, const char* reference)
+{
+    msgpack_pack_map(pk, 2);
+    packStr(pk, "type");
+    packStr(pk, type);
+    packStr(pk, "reference");
+    packStr(pk, reference);
+}
+
+TEST_F(DynamicTableTestFixture, MsgpackTable_IndexExpandsAndNestedParamsGetWildcardPaths)
+{
+    msgpack_sbuffer sbuf;
+    msgpack_sbuffer_init(&sbuf);
+    msgpack_packer pk;
+    msgpack_packer_init(&pk, &sbuf, msgpack_sbuffer_write);
+
+    msgpack_pack_map(&pk, 1);
+    packStr(&pk, "Parameter");
+    msgpack_pack_array(&pk, 1);
+    msgpack_pack_map(&pk, 4);
+    packStr(&pk, "type");
+    packStr(&pk, "dataModelTable");
+    packStr(&pk, "reference");
+    packStr(&pk, "Device.WiFi.AccessPoint.");
+    packStr(&pk, "index");
+    packStr(&pk, "1-2, 4, 4");
+    packStr(&pk, "Parameter");
+    msgpack_pack_array(&pk, 2);
+    packTypeRef(&pk, "dataModel", "Enable");
+    msgpack_pack_map(&pk, 3);
+    packStr(&pk, "type");
+    packStr(&pk, "dataModelTable");
+    packStr(&pk, "reference");
+    packStr(&pk, "AssociatedDevice.");
+    packStr(&pk, "Parameter");
+    msgpack_pack_array(&pk, 1);
+    packTypeRef(&pk, "dataModel", "MACAddress");
+
+    msgpack_unpacked result;
+    msgpack_unpacked_init(&result);
+    size_t off = 0;
+    ASSERT_EQ(MSGPACK_UNPACK_SUCCESS, msgpack_unpack_next(&result, sbuf.data, sbuf.size, &off));
+
+    Profile* profile = (Profile*)calloc(1, sizeof(Profile));
+    ASSERT_NE(profile, nullptr);
+    EXPECT_EQ(T2ERROR_SUCCESS, addParameterMsgpack_marker_config(profile, &result.data));
+
+    ASSERT_EQ(Vector_Size(profile->paramList), (size_t)3);
+    EXPECT_STREQ(((Param*)Vector_At(profile->paramList, 0))->name, "Device.WiFi.AccessPoint.1.");
+    EXPECT_STREQ(((Param*)Vector_At(profile->paramList, 1))->name, "Device.WiFi.AccessPoint.2.");
+    EXPECT_STREQ(((Param*)Vector_At(profile->paramList, 2))->name, "Device.WiFi.AccessPoint.4.");
+
+    ASSERT_NE(profile->dataModelTableList, nullptr);
+    ASSERT_EQ(Vector_Size(profile->dataModelTableList), (size_t)1);
+    DataModelTable* table = (DataModelTable*)Vector_At(profile->dataModelTableList, 0);
+    EXPECT_STREQ(table->reference, "Device.WiFi.AccessPoint.");
+    ASSERT_EQ(Vector_Size(table->paramList), (size_t)2);
+    EXPECT_STREQ(((DataModelParam*)Vector_At(table->paramList, 0))->name, "Device.WiFi.AccessPoint.*.Enable");
+    EXPECT_STREQ(((DataModelParam*)Vector_At(table->paramList, 1))->name, "Device.WiFi.AccessPoint.*.AssociatedDevice.*.MACAddress");
+
+    freeProfile(profile);
+    msgpack_unpacked_destroy(&result);
+    msgpack_sbuffer_destroy(&sbuf);
+}
+
 // Run all tests
 int main(int argc, char **argv) {
     char testresults_fullfilepath[128];

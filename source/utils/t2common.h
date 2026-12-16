@@ -28,6 +28,7 @@
 
 #define MAX_ACCUMULATE 100
 #define MAX_ACCUMULATE_MSG "maximum accumulation reached"
+#define MAX_SSV 20
 #define MAX_DEVICE_PROP_BUFF_SIZE 80
 #define DEVICE_PROPERTIES_FILE  "/etc/device.properties"
 
@@ -37,7 +38,8 @@ typedef enum
     MTYPE_NONE,
     MTYPE_COUNTER,
     MTYPE_ABSOLUTE,
-    MTYPE_ACCUMULATE
+    MTYPE_ACCUMULATE,
+    MTYPE_SSV
 } MarkerType;
 
 typedef enum
@@ -82,8 +84,10 @@ typedef struct _EventMarker
         unsigned int count;
         char* markerValue;
         Vector* accumulatedValues;
+        char* ssvValues;
     } u;
     Vector* accumulatedTimestamp;
+    char* ssvValuesTimestamp;
     unsigned int skipFreq;
 } EventMarker;
 
@@ -181,6 +185,8 @@ void freeGMarker(void *data);
 void freeTriggerCondition(void *data);
 
 void freeAccumulatedParam(void *data);
+
+size_t countSSVValues(const char *ssvString);
 
 int compareLogFileNames(const void *g1, const void *g2);
 

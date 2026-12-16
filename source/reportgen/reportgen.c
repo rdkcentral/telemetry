@@ -1123,6 +1123,15 @@ T2ERROR encodeGrepResultInJSON(cJSON *valArray, Vector *grepMarkerList)
             }
             break;
 
+        case MTYPE_SSV:
+            /* The integration collector omits a sole zero value. */
+            if(grepMarker->u.markerValue && strcmp(grepMarker->u.markerValue, "0") == 0)
+            {
+                free(grepMarker->u.markerValue);
+                grepMarker->u.markerValue = NULL;
+                break;
+            }
+            /* Fall through: SSV uses the community string encoder and reset. */
         case MTYPE_ABSOLUTE:
         default:
             if(grepMarker->u.markerValue != NULL)
@@ -1596,6 +1605,100 @@ T2ERROR encodeEventMarkersInJSON(cJSON *valArray, Vector *eventMarkerList)
                 {
                     Vector_Clear(regaccumulateValues, NULL);
                     free(regaccumulateValues);
+                }
+            }
+            break;
+
+        case MTYPE_SSV:
+            if(eventMarker->u.ssvValues != NULL && strlen(eventMarker->u.ssvValues))
+            {
+                arrayItem = cJSON_CreateObject();
+                if(arrayItem == NULL)
+                {
+                    T2Error("cJSON_CreateObject failed .. arrayItem is NULL\n");
+                    return T2ERROR_FAILURE;
+                }
+                if(eventMarker->trimParam)
+                {
+                    trimLeadingAndTrailingws(eventMarker->u.ssvValues);
+                }
+                if(eventMarker->regexParam != NULL)
+                {
+                    if(applyRegexToValue(&eventMarker->u.ssvValues, eventMarker->regexParam) != T2ERROR_SUCCESS)
+                    {
+                        T2Error("Failed to apply regex to SSV event marker value\n");
+                        cJSON_Delete(arrayItem);
+                        return T2ERROR_FAILURE;
+                    }
+                }
+                if(eventMarker->alias)
+                {
+                    if(cJSON_AddStringToObject(arrayItem, eventMarker->alias, eventMarker->u.ssvValues) == NULL)
+                    {
+                        T2Error("cJSON_AddStringToObject failed\n");
+                        cJSON_Delete(arrayItem);
+                        return T2ERROR_FAILURE;
+                    }
+                }
+                else
+                {
+                    if(cJSON_AddStringToObject(arrayItem, eventMarker->markerName, eventMarker->u.ssvValues) == NULL)
+                    {
+                        T2Error("cJSON_AddStringToObject failed\n");
+                        cJSON_Delete(arrayItem);
+                        return T2ERROR_FAILURE;
+                    }
+                }
+                if(eventMarker->reportTimestampParam == REPORTTIMESTAMP_UNIXEPOCH &&
+                   eventMarker->ssvValuesTimestamp != NULL && strlen(eventMarker->ssvValuesTimestamp))
+                {
+                    if(eventMarker->markerName_CT == NULL)
+                    {
+                        char timeKey[256] = {'\0'};
+                        if(eventMarker->alias != NULL)
+                        {
+                            snprintf(timeKey, sizeof(timeKey), "%s_CT", eventMarker->alias);
+                        }
+                        else
+                        {
+                            snprintf(timeKey, sizeof(timeKey), "%s_CT", eventMarker->markerName);
+                        }
+                        eventMarker->markerName_CT = strdup(timeKey);
+                        if(eventMarker->markerName_CT == NULL)
+                        {
+                            T2Error("Failed to allocate memory for markerName_CT\n");
+                            cJSON_Delete(arrayItem);
+                            return T2ERROR_FAILURE;
+                        }
+                    }
+                    if(cJSON_AddStringToObject(arrayItem, eventMarker->markerName_CT, eventMarker->ssvValuesTimestamp) == NULL)
+                    {
+                        T2Error("cJSON_AddStringToObject failed\n");
+                        cJSON_Delete(arrayItem);
+                        return T2ERROR_FAILURE;
+                    }
+                }
+                cJSON_AddItemToArray(valArray, arrayItem);
+                T2Debug("Marker value for : %s is %s\n", eventMarker->markerName, eventMarker->u.ssvValues);
+                free(eventMarker->u.ssvValues);
+                eventMarker->u.ssvValues = NULL;
+                if(eventMarker->ssvValuesTimestamp != NULL)
+                {
+                    free(eventMarker->ssvValuesTimestamp);
+                    eventMarker->ssvValuesTimestamp = NULL;
+                }
+            }
+            else
+            {
+                if(eventMarker->u.ssvValues != NULL)
+                {
+                    free(eventMarker->u.ssvValues);
+                    eventMarker->u.ssvValues = NULL;
+                }
+                if(eventMarker->ssvValuesTimestamp != NULL)
+                {
+                    free(eventMarker->ssvValuesTimestamp);
+                    eventMarker->ssvValuesTimestamp = NULL;
                 }
             }
             break;

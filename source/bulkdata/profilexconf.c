@@ -975,6 +975,17 @@ T2ERROR ProfileXConf_delete(ProfileXConf *profile)
                             }
                         }
                         break;
+                    case MTYPE_XCONF_SSV:
+                        T2Debug("Marker type MTYPE_XCONF_SSV and value : %s \n", eMarkerCurrent->u.ssvValues ? eMarkerCurrent->u.ssvValues : "NULL");
+                        if (eMarkerCurrent->u.ssvValues != NULL)
+                        {
+                            eMarkerNew->u.ssvValues = strdup(eMarkerCurrent->u.ssvValues);
+                        }
+                        if (eMarkerCurrent->ssvValuesTimestamp != NULL)
+                        {
+                            eMarkerNew->ssvValuesTimestamp = strdup(eMarkerCurrent->ssvValuesTimestamp);
+                        }
+                        break;
                     default:
                         T2Error("The Marker Type with enum %d is not supported \n", eMarkerNew->mType);
                         break;
@@ -1154,6 +1165,69 @@ T2ERROR ProfileXConf_storeMarkerEvent(T2Event *eventInfo)
             else
             {
                 T2Warning("Max size of the array has been reached Ignore New Value\n");
+            }
+            break;
+        }
+
+        case MTYPE_XCONF_SSV:
+        {
+            const char *safeValue = (eventInfo->value != NULL) ? eventInfo->value : "";
+            T2Debug("Marker type is SSV Event Value : %s\n", safeValue);
+            if(!lookupEvent->reportEmptyParam && (safeValue[0] == '\0' || safeValue[0] == ' ' || strncmp(safeValue, "NULL", 4) == 0))
+            {
+                T2Debug("Skipping empty/null subscribe marker value for %s\n", lookupEvent->markerName);
+                break;
+            }
+            size_t ssvCount = countSSVValues(lookupEvent->u.ssvValues);
+            T2Debug("Current SSV string size: %zu\n", ssvCount);
+
+            if(ssvCount < MAX_SSV)
+            {
+                char *newValue = NULL;
+                if(ssvCount == 0)
+                {
+                    newValue = strdup(safeValue);
+                    if(newValue == NULL)
+                    {
+                        T2Error("Failed to allocate memory for ssvValues\n");
+                        break;
+                    }
+                    if(lookupEvent->u.ssvValues != NULL)
+                    {
+                        free(lookupEvent->u.ssvValues);
+                    }
+                }
+                else
+                {
+                    size_t existingLen = strlen(lookupEvent->u.ssvValues);
+                    size_t valueLen = strlen(safeValue);
+                    if(existingLen > (size_t)-1 - valueLen - 2)
+                    {
+                        T2Error("SSV string size overflow for %s\n", lookupEvent->markerName);
+                        break;
+                    }
+                    size_t newSize = existingLen + valueLen + 2;
+                    newValue = (char *)malloc(newSize);
+                    if(newValue == NULL)
+                    {
+                        T2Error("Failed to allocate memory for ssvValues update\n");
+                        break;
+                    }
+                    snprintf(newValue, newSize, "%s;%s", lookupEvent->u.ssvValues, safeValue);
+                    free(lookupEvent->u.ssvValues);
+                }
+                lookupEvent->u.ssvValues = newValue;
+                size_t newCount = countSSVValues(lookupEvent->u.ssvValues);
+                T2Debug("Successfully added value to SSV string. New size: %zu\n", newCount);
+
+                if(newCount == MAX_SSV)
+                {
+                    T2Warning("Max size of the SSV string has been reached. Ignore new value if any.\n");
+                }
+            }
+            else
+            {
+                T2Warning("Max size of the SSV string has been reached. Ignore new value if any.\n");
             }
             break;
         }

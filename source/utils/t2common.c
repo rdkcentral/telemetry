@@ -455,6 +455,19 @@ void freeEMarker(void *data)
                 Vector_Destroy(eMarker->accumulatedTimestamp, freeAccumulatedParam);
             }
         }
+        if(eMarker->mType == MTYPE_SSV)
+        {
+            if(eMarker->u.ssvValues != NULL)
+            {
+                free(eMarker->u.ssvValues);
+                eMarker->u.ssvValues = NULL;
+            }
+            if(eMarker->ssvValuesTimestamp != NULL)
+            {
+                free(eMarker->ssvValuesTimestamp);
+                eMarker->ssvValuesTimestamp = NULL;
+            }
+        }
         free(eMarker);
     }
 }
@@ -466,6 +479,34 @@ void freeAccumulatedParam(void* data)
         char* dataStr = data;
         free(dataStr);
     }
+}
+
+size_t countSSVValues(const char *ssvString)
+{
+    size_t ssvCount = 0;
+
+    if(ssvString == NULL)
+    {
+        return 0;
+    }
+
+    const char *p = ssvString;
+    while(*p != '\0')
+    {
+        while(*p == ';')
+        {
+            p++;
+        }
+        if(*p != '\0')
+        {
+            ssvCount++;
+            while(*p != '\0' && *p != ';')
+            {
+                p++;
+            }
+        }
+    }
+    return ssvCount;
 }
 
 void freeGMarker(void *data)
@@ -489,7 +530,7 @@ void freeGMarker(void *data)
         {
             free(gMarker->paramType);
         }
-        if(gMarker->mType == MTYPE_ABSOLUTE && gMarker->u.markerValue)
+        if((gMarker->mType == MTYPE_ABSOLUTE || gMarker->mType == MTYPE_SSV) && gMarker->u.markerValue)
         {
             free(gMarker->u.markerValue);
         }

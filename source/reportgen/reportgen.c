@@ -353,8 +353,8 @@ int getBasePath(const char *input, char *basePath, size_t maxLength)
     // Check if the base path fits within the buffer
     if (length < maxLength)
     {
-        strncpy(basePath, input, length);
-        basePath[length] = '\0'; // Null-terminate the string
+        strncpy(basePath, input, maxLength-1);
+        basePath[length] = '\0';
         return 0; // Success
     }
     else
@@ -1440,7 +1440,7 @@ T2ERROR encodeEventMarkersInJSON(cJSON *valArray, Vector *eventMarkerList)
                                 matchLen = sizeof(string) - 1;
                             }
                             snprintf(string, sizeof(string), "%.*s", matchLen, &stringValue[pmatch[0].rm_so]);
-                            strncpy(stringValue, string, strlen(string) + 1);
+                            strncpy(stringValue, string, strlen(stringValue) - 1);
                         }
                         regfree(&regpattern);
                     }

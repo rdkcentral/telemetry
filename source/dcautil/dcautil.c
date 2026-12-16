@@ -338,7 +338,8 @@ T2ERROR loadSavedSeekConfig(char *profileName, GrepSeekProfile *ProfileSeekMap)
         fclose(file);
         return T2ERROR_FAILURE;
     }
-    fread(data, 1, fileSize, file);
+    size_t bytes_read = fread(data, 1, fileSize, file);
+    T2Debug("%zu bytes read from %s\n", bytes_read, seekFile);
     fclose(file);
     data[fileSize] = '\0';
     cJSON *json = cJSON_Parse(data);

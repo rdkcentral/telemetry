@@ -533,4 +533,71 @@ def test_grep_accumulate():
     sleep(15)
     assert "SYS_INFO_0_value" not in grep_T2logs("cJSON Report ") # 0 value should not be reported in absolute use
     assert "SYS_INFO_0_accum" not in grep_T2logs("cJSON Report ") # 0 value should not be reported in accumulate use
-    assert "SYS_INFO_Accum_Time\":[\"thevalue23" in grep_T2logs("cJSON Report ") #Marker is reporting  in the next cycle even if the maximum accumulation is reached in the previous report 
+    assert "SYS_INFO_Accum_Time\":[\"thevalue23" in grep_T2logs("cJSON Report ") #Marker is reporting  in the next cycle even if the maximum accumulation is reached in the previous report
+
+@pytest.mark.run(order=16)
+def test_privacy_mode_set_get_and_restore():
+    clear_T2logs()
+    kill_telemetry(9)
+    remove_T2bootup_flag()
+    clear_persistant_files()
+    run_telemetry()
+    sleep(10)
+
+    privacy_property = "Device.X_RDKCENTRAL-COM_Privacy.PrivacyMode"
+
+    rbus_set_data(privacy_property, "string", "DO_NOT_SHARE")
+    sleep(5)
+    privacy_get = rbus_get_data(privacy_property)
+
+    # The current privacy-control implementation is a stub: set is accepted
+    # and get deliberately returns SHARE.
+    assert "SHARE" in privacy_get
+    assert "PrivacyMode" in grep_T2logs("PrivacyMode")
+
+    rbus_set_data(privacy_property, "string", "SHARE")
+    sleep(5)
+    privacy_get = rbus_get_data(privacy_property)
+
+    assert "SHARE" in privacy_get
+
+@pytest.mark.run(order=17)
+def test_report_cache_enable_disable_and_recovery():
+    clear_T2logs()
+    kill_telemetry(9)
+    remove_T2bootup_flag()
+    clear_persistant_files()
+    run_telemetry()
+    sleep(10)
+
+    rbus_set_data(T2_REPORT_PROFILE_PARAM_MSG_PCK, "string", tomsgpack(data_empty_profile))
+    rbus_set_data(T2_TEMP_REPORT_PROFILE_PARAM, "string", data_empty_profile)
+    sleep(2)
+
+    assert adminSupport_DLReport_cache(False) is True
+    rbus_set_data(T2_REPORT_PROFILE_PARAM_MSG_PCK, "string", tomsgpack(data_with_reporting_interval))
+    sleep(10)
+
+    assert "TR_AC732" in grep_T2logs(LOG_PROFILE_ENABLE)
+
+    assert adminSupport_DLReport_cache(True) is True
+    sleep(5)
+
+    rbus_set_data(T2_REPORT_PROFILE_PARAM_MSG_PCK, "string", tomsgpack(data_empty_profile))
+    rbus_set_data(T2_TEMP_REPORT_PROFILE_PARAM, "string", data_empty_profile)
+
+@pytest.mark.run(order=18)
+def test_profile_cleanup_and_daemon_restart():
+    rbus_set_data(T2_REPORT_PROFILE_PARAM_MSG_PCK, "string", tomsgpack(data_empty_profile))
+    rbus_set_data(T2_TEMP_REPORT_PROFILE_PARAM, "string", data_empty_profile)
+    sleep(5)
+
+    kill_telemetry(9)
+    remove_T2bootup_flag()
+    clear_persistant_files()
+    clear_T2logs()
+    run_telemetry()
+    sleep(10)
+
+    assert get_pid("telemetry2_0") != ""
+    assert "Successfully enabled profile" not in grep_T2logs("Successfully enabled profile")

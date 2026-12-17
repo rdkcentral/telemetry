@@ -31,6 +31,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <curl/curl.h>
+#ifdef T2_L2_COVERAGE
+#include <gcov.h>
+#endif
 #ifdef __GNUC__
 #ifndef _BUILD_ANDROID
 #ifdef __GLIBC__
@@ -247,6 +250,10 @@ static void t2DaemonMainModeInit( )
      * in normal thread context, not in signal handler context. */
     while(1)
     {
+#ifdef T2_L2_COVERAGE
+        __gcov_dump();
+        __gcov_reset();
+#endif
         if(g_sig_shutdown)
         {
             T2Info("Shutdown signal received, terminating\n");

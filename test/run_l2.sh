@@ -46,6 +46,14 @@ test/functional-tests/tests/mock_table_provider &
 MOCK_TABLE_PROVIDER_PID=$!
 sleep 2
 
+# L2 line coverage (requires a build made with T2_COVERAGE_MODE=1)
+COV_DIR="/tmp/l2_coverage"
+if [ -n "$T2_COVERAGE_MODE" ]; then
+    mkdir -p "$COV_DIR"
+    lcov --zerocounters --directory "$top_srcdir"
+    lcov --capture --initial --directory "$top_srcdir" --output-file "$COV_DIR/coverage_base.info"
+fi
+
 final_result=0
 # removing --exitfirst flag as it is causing the test to exit after first failure
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/runs_as_daemon.json test/functional-tests/tests/test_runs_as_daemon.py || final_result=1
@@ -56,6 +64,19 @@ pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/dat
 
 # Stop mock table provider
 kill $MOCK_TABLE_PROVIDER_PID 2>/dev/null
+
+if [ -n "$T2_COVERAGE_MODE" ]; then
+    lcov --capture --directory "$top_srcdir" --output-file "$COV_DIR/coverage_test.info"
+    lcov --add-tracefile "$COV_DIR/coverage_base.info" --add-tracefile "$COV_DIR/coverage_test.info" \
+         --output-file "$COV_DIR/coverage_merged.info"
+    # Scope: all of source/ except source/test
+    lcov --extract "$COV_DIR/coverage_merged.info" "$top_srcdir/source/*" --output-file "$COV_DIR/coverage_src.info"
+    lcov --remove "$COV_DIR/coverage_src.info" "$top_srcdir/source/test/*" --output-file "$COV_DIR/coverage.info"
+    lcov --list "$COV_DIR/coverage.info" > "$COV_DIR/coverage_summary.txt"
+    genhtml "$COV_DIR/coverage.info" --output-directory "$COV_DIR/html" --title "Telemetry L2 Coverage"
+    echo "L2 coverage summary: $COV_DIR/coverage_summary.txt"
+    tail -n 3 "$COV_DIR/coverage_summary.txt"
+fi
 
 if [ $final_result -ne 0 ]; then
     echo "Some tests failed. Please check the JSON reports in $RESULT_DIR for details."

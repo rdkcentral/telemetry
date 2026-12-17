@@ -37,7 +37,11 @@ if [ -n "$T2_COVERAGE_MODE" ]; then
     export LDFLAGS="${LDFLAGS} --coverage"
 fi
 
-./configure --prefix=${INSTALL_DIR} --enable-rdkcertselector=yes --enable-dynamic-table-support=yes || exit 1
+CONFIGURE_PRIVACYCONTROL=""
+if [ -n "$T2_COVERAGE_MODE" ]; then
+    CONFIGURE_PRIVACYCONTROL="--enable-privacycontrol=yes"
+fi
+./configure --prefix=${INSTALL_DIR} --enable-rdkcertselector=yes --enable-dynamic-table-support=yes $CONFIGURE_PRIVACYCONTROL || exit 1
 if [ -n "$T2_COVERAGE_MODE" ]; then
     make clean || exit 1
 fi

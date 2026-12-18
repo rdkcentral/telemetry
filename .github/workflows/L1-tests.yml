@@ -1,4 +1,4 @@
-name: L1 Unit Tests
+name: L1-tests
 
 on:
   pull_request:
@@ -9,7 +9,7 @@ env:
   AUTOMATICS_PASSCODE: ${{ secrets.AUTOMATICS_PASSCODE }}
 
 jobs:
-  execute-L1-tests-on-pr:
+  L1-tests:
     name: Execute L1 test suite in test container environment
     runs-on: ubuntu-latest
 
@@ -64,13 +64,13 @@ jobs:
       - name: Upload test results as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gtest-results
+          name: artifacts-L1-telemetry
           path: /tmp/Gtest_Report
           retention-days: 1
 
   upload-test-results:
     name: Upload L1 test results to automatic test result management system
-    needs: execute-L1-tests-on-pr
+    needs: L1-tests
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rdkcentral/docker-rdk-ci:latest
@@ -82,7 +82,7 @@ jobs:
       - name: Download test results
         uses: actions/download-artifact@v4
         with:
-          name: gtest-results
+          name: artifacts-L1-telemetry
           path: /tmp/Gtest_Report
 
       - name: Upload results

@@ -24,6 +24,7 @@ extern "C" {
 #include "telemetry_busmessage_sender.h"
 
 T2ERROR getParamValue(const char* paramName, char **paramValue);
+void *cacheEventToFile(void *arg);
 }
 #include "../mocks/rbusMock.h"
 #include "../mocks/SystemMock.h"
@@ -94,8 +95,7 @@ TEST_F(TelemetryBusmessageSenderTest, SendStringEvent_NullMarker) {
             .Times(2)
             .WillOnce(Return(-1))
             .WillOnce(Return(-1));
-    T2ERROR err = t2_event_s(NULL, "value");
-    EXPECT_EQ(err, T2ERROR_FAILURE);
+    EXPECT_EQ(t2_event_s(nullptr, "value"), T2ERROR_FAILURE);
 }
 
 // Negative test: t2_event_s with NULL value
@@ -105,8 +105,7 @@ TEST_F(TelemetryBusmessageSenderTest, SendStringEvent_NullValue) {
             .Times(2)
             .WillOnce(Return(-1))
             .WillOnce(Return(-1));
-    T2ERROR err = t2_event_s("marker", NULL);
-    EXPECT_EQ(err, T2ERROR_FAILURE);
+    EXPECT_EQ(t2_event_s("marker", nullptr), T2ERROR_FAILURE);
 }
 
 */
@@ -323,4 +322,12 @@ TEST_F(TelemetryBusmessageSenderTest, SendStringEvent_Valid) {
     T2ERROR err = t2_event_s("test_marker", "test_value");
     EXPECT_EQ(err, T2ERROR_SUCCESS);
     t2_uninit();
+}
+
+// Defensive test: cacheEventToFile with NULL data
+TEST_F(TelemetryBusmessageSenderTest, CacheEventToFile_NullData_ReturnsNull) {
+    EXPECT_CALL(*g_fileIOMock, fprintf(stderr, _, _))
+            .Times(4)
+            .WillRepeatedly(Return(0));
+    EXPECT_EQ(cacheEventToFile(nullptr), (void*)nullptr);
 }

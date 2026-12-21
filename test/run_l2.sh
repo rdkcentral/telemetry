@@ -66,6 +66,8 @@ pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/eve
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/msgpack_datamodeltable.json test/functional-tests/tests/test_msgpack_datamodeltable.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/backup_logs_sync.json test/functional-tests/tests/test_backup_logs_sync.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/profile_variants.json test/functional-tests/tests/test_profile_variants.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/cached_reports_webconfig.json test/functional-tests/tests/test_cached_reports_webconfig.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/xconf_variants.json test/functional-tests/tests/test_xconf_variants.py || final_result=1
 
 # Stop mock table provider
 kill $MOCK_TABLE_PROVIDER_PID 2>/dev/null

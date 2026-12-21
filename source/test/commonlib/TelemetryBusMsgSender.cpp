@@ -331,3 +331,49 @@ TEST_F(TelemetryBusmessageSenderTest, CacheEventToFile_NullData_ReturnsNull) {
             .WillRepeatedly(Return(0));
     EXPECT_EQ(cacheEventToFile(nullptr), (void*)nullptr);
 }
+
+//It drives the RBUS-ready path, makes `rbus_set` fail,
+//and checks that the failure is returned and RBUS values are released.
+TEST_F(TelemetryBusmessageSenderTest, SendStringEvent_RbusSendFailure_PropagatesFailure) {
+    t2_init((char*)"telemetry_client");
+    EXPECT_CALL(*g_systemMock, access(_,_)).WillRepeatedly(Return(-1));
+    EXPECT_CALL(*g_fileIOMock, fprintf(stderr, _, _))
+            .Times(4)
+            .WillRepeatedly(Return(0));
+    EXPECT_CALL(*g_rbusMock, rbus_checkStatus())
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly(Return(RBUS_ENABLED));
+    EXPECT_CALL(*g_rbusMock, rbus_open(_, _))
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly([](rbusHandle_t* handle, const char*) {
+                *handle = (rbusHandle_t)0xdeadbeef;
+                return RBUS_ERROR_SUCCESS;
+            });
+    EXPECT_CALL(*g_rbusMock, rbus_getUint(_, _, _))
+            .Times(1)
+            .WillOnce([](rbusHandle_t, const char*, uint32_t* value) {
+                *value = T2_STATE_COMPONENT_READY;
+                return RBUS_ERROR_SUCCESS;
+            });
+    EXPECT_CALL(*g_rbusMock, rbusValue_Init(_))
+            .Times(2)
+            .WillRepeatedly([](rbusValue_t* value) {
+                *value = (rbusValue_t)0x1;
+                return *value;
+            });
+    EXPECT_CALL(*g_rbusMock, rbusValue_SetString(_, StrEq("test_value"))).Times(1);
+    EXPECT_CALL(*g_rbusMock, rbusProperty_Init(_, StrEq("test_marker"), _))
+            .Times(1)
+            .WillOnce([](rbusProperty_t* property, const char*, rbusValue_t) {
+                *property = (rbusProperty_t)0x2;
+                return *property;
+            });
+    EXPECT_CALL(*g_rbusMock, rbusValue_SetProperty(_, _)).Times(1);
+    EXPECT_CALL(*g_rbusMock, rbus_set(_, _, _, _))
+            .Times(1)
+            .WillOnce(Return(RBUS_ERROR_BUS_ERROR));
+    EXPECT_CALL(*g_rbusMock, rbusValue_Release(_)).Times(2);
+    EXPECT_CALL(*g_rbusMock, rbusProperty_Release(_)).Times(1);
+
+    EXPECT_EQ(t2_event_s("test_marker", "test_value"), T2ERROR_FAILURE);
+}

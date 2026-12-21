@@ -106,6 +106,33 @@ TEST_F(ProfileTest, FreeProfile_CleansUpGrepSeekProfile) {
     freeProfile(profile);
 }
 
+//cleanup for a populated HTTP request parameter 
+//and one with optional fields left null.
+TEST_F(ProfileTest, FreeProfile_CleansUpHttpRequestUriParameters) {
+    delete g_vectorMock;
+    g_vectorMock = nullptr;
+
+    Profile *profile = (Profile *)calloc(1, sizeof(Profile));
+    ASSERT_NE(profile, nullptr);
+    profile->t2HTTPDest = (T2HTTP *)calloc(1, sizeof(T2HTTP));
+    ASSERT_NE(profile->t2HTTPDest, nullptr);
+    ASSERT_EQ(Vector_Create(&profile->t2HTTPDest->RequestURIparamList), T2ERROR_SUCCESS);
+
+    HTTPReqParam *completeParam = (HTTPReqParam *)calloc(1, sizeof(HTTPReqParam));
+    ASSERT_NE(completeParam, nullptr);
+    completeParam->HttpName = strdup("query");
+    completeParam->HttpRef = strdup("Device.Info.SerialNumber");
+    completeParam->HttpValue = strdup("serial");
+    ASSERT_EQ(Vector_PushBack(profile->t2HTTPDest->RequestURIparamList, completeParam), T2ERROR_SUCCESS);
+
+    HTTPReqParam *partialParam = (HTTPReqParam *)calloc(1, sizeof(HTTPReqParam));
+    ASSERT_NE(partialParam, nullptr);
+    partialParam->HttpName = strdup("empty");
+    ASSERT_EQ(Vector_PushBack(profile->t2HTTPDest->RequestURIparamList, partialParam), T2ERROR_SUCCESS);
+
+    freeProfile(profile);
+}
+
 // Test initProfileList
 TEST_F(ProfileTest, InitProfileList_Success) {
     const char* path = "/tmp/t2reportprofiles/";

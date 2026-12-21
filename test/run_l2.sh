@@ -35,6 +35,7 @@ if ! grep -q "PERSISTENT_PATH=/opt/" /etc/include.properties; then
 fi
 
 gcc test/functional-tests/tests/app.c -o test/functional-tests/tests/t2_app -ltelemetry_msgsender -lt2utils
+gcc test/functional-tests/tests/event_sender.c -o test/functional-tests/tests/event_sender -ltelemetry_msgsender -lt2utils
 
 # Compile mock table provider for dataModelTable L2 tests
 gcc -o test/functional-tests/tests/mock_table_provider test/functional-tests/tests/mock_table_provider.c \
@@ -61,6 +62,7 @@ pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/boo
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/xconf_communications.json test/functional-tests/tests/test_xconf_communications.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/msg_packet.json test/functional-tests/tests/test_multiprofile_msgpacket.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/datamodeltable.json test/functional-tests/tests/test_datamodeltable.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/event_cache.json test/functional-tests/tests/test_event_cache.py || final_result=1
 
 # Stop mock table provider
 kill $MOCK_TABLE_PROVIDER_PID 2>/dev/null

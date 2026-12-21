@@ -63,6 +63,8 @@ pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/xco
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/msg_packet.json test/functional-tests/tests/test_multiprofile_msgpacket.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/datamodeltable.json test/functional-tests/tests/test_datamodeltable.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/event_cache.json test/functional-tests/tests/test_event_cache.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/msgpack_datamodeltable.json test/functional-tests/tests/test_msgpack_datamodeltable.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/backup_logs_sync.json test/functional-tests/tests/test_backup_logs_sync.py || final_result=1
 
 # Stop mock table provider
 kill $MOCK_TABLE_PROVIDER_PID 2>/dev/null

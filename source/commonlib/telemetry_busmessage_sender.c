@@ -37,8 +37,6 @@
 #include "telemetry_busmessage_sender.h"
 
 #include "t2common.h"
-#include "t2collection.h"
-#include "vector.h"
 #include "telemetry2_0.h"
 #include "t2log_wrapper.h"
 #include "telemetry_busmessage_internal.h"
@@ -46,7 +44,6 @@
 #define MESSAGE_DELIMITER "<#=#>"
 #define MAX_EVENT_CACHE 200
 #define T2_COMPONENT_READY    "/tmp/.t2ReadyToReceiveEvents"
-#define T2_SCRIPT_EVENT_COMPONENT "telemetry_client"
 #define SENDER_LOG_FILE "/tmp/t2_sender_debug.log"
 
 static const char* CCSP_FIXED_COMP_ID = "com.cisco.spvtg.ccsp.t2commonlib" ;
@@ -59,8 +56,6 @@ static bool isRbusEnabled = false ;
 static pthread_mutex_t initMtx = PTHREAD_MUTEX_INITIALIZER;
 static bool isMutexInitialized = false ;
 
-static hash_map_t *eventMarkerMap = NULL;
-
 static pthread_mutexattr_t mutexAttr;
 
 static pthread_mutex_t eventMutex ;
@@ -68,7 +63,6 @@ static pthread_mutex_t sMutex ;
 static pthread_mutex_t fMutex ;
 static pthread_mutex_t dMutex ;
 static pthread_mutex_t FileCacheMutex ;
-static pthread_mutex_t markerListMutex ;
 static pthread_mutex_t loggerMutex ;
 
 static void EVENT_DEBUG(char* format, ...)
@@ -127,7 +121,6 @@ static void initMutex()
         pthread_mutex_init(&dMutex, &mutexAttr);
         pthread_mutex_init(&eventMutex, &mutexAttr);
         pthread_mutex_init(&FileCacheMutex, &mutexAttr);
-        pthread_mutex_init(&markerListMutex, &mutexAttr);
         pthread_mutex_init(&loggerMutex, &mutexAttr);
     }
     pthread_mutex_unlock(&initMtx);
@@ -146,7 +139,6 @@ static void uninitMutex()
         pthread_mutex_destroy(&fMutex);
         pthread_mutex_destroy(&dMutex);
         pthread_mutex_destroy(&FileCacheMutex);
-        pthread_mutex_destroy(&markerListMutex);
         pthread_mutex_destroy(&loggerMutex);
 
         pthread_mutexattr_destroy(&mutexAttr);
@@ -464,35 +456,6 @@ int filtered_event_send(const char* data, const char *markerName)
 
     if(isRbusEnabled)
     {
-
-        // Filter data from marker list
-        if(componentName && (0 != strcmp(componentName, T2_SCRIPT_EVENT_COMPONENT)))   // Events from scripts needs to be sent without filtering
-        {
-
-            EVENT_DEBUG("%s markerListMutex lock & get list of marker for component %s \n", __FUNCTION__, componentName);
-            pthread_mutex_lock(&markerListMutex);
-            bool isEventingEnabled = false;
-            if(markerName && eventMarkerMap)
-            {
-                if(hash_map_get(eventMarkerMap, markerName))
-                {
-                    isEventingEnabled = true;
-                }
-            }
-            else
-            {
-                EVENT_DEBUG("%s eventMarkerMap for component %s is empty \n", __FUNCTION__, componentName );
-            }
-            EVENT_DEBUG("%s markerListMutex unlock\n", __FUNCTION__ );
-            pthread_mutex_unlock(&markerListMutex);
-            if(!isEventingEnabled)
-            {
-                EVENT_DEBUG("%s markerName %s not found in event list for component %s . Unlock markerListMutex . \n", __FUNCTION__, markerName, componentName);
-                return status;
-            }
-        }
-        // End of event filtering
-
         rbusProperty_t objProperty = NULL ;
         rbusValue_t objVal, value;
         rbusSetOptions_t options = {0};
@@ -549,110 +512,6 @@ int filtered_event_send(const char* data, const char *markerName)
     return status;
 }
 
-/**
- * Receives an rbus object as value which conatins a list of rbusPropertyObject
- * rbusProperty name will the eventName and value will be null
- */
-static T2ERROR doPopulateEventMarkerList( )
-{
-
-    T2ERROR status = T2ERROR_SUCCESS;
-    char deNameSpace[1][124] = {{ '\0' }};
-    if(!isRbusEnabled)
-    {
-        return T2ERROR_SUCCESS;
-    }
-
-    EVENT_DEBUG("%s ++in\n", __FUNCTION__);
-    rbusError_t ret = RBUS_ERROR_SUCCESS;
-    rbusValue_t paramValue_t;
-
-    if(!bus_handle && T2ERROR_SUCCESS != initMessageBus())
-    {
-        EVENT_ERROR("Unable to get message bus handles \n");
-        EVENT_DEBUG("%s --out\n", __FUNCTION__);
-        return T2ERROR_FAILURE;
-    }
-
-    snprintf(deNameSpace[0], 124, "%s%s%s", T2_ROOT_PARAMETER, componentName, T2_EVENT_LIST_PARAM_SUFFIX);
-    EVENT_DEBUG("rbus mode : Query marker list with data element = %s \n", deNameSpace[0]);
-
-    pthread_mutex_lock(&markerListMutex);
-    EVENT_DEBUG("Lock markerListMutex & Clean up eventMarkerMap \n");
-    if(eventMarkerMap != NULL)
-    {
-        hash_map_destroy(eventMarkerMap, free);
-        eventMarkerMap = NULL;
-    }
-
-    ret = rbus_get(bus_handle, deNameSpace[0], &paramValue_t);
-    if(ret != RBUS_ERROR_SUCCESS)
-    {
-        EVENT_ERROR("rbus mode : No event list configured in profiles %s and return value %d\n", deNameSpace[0], ret);
-        pthread_mutex_unlock(&markerListMutex);
-        EVENT_DEBUG("rbus mode : No event list configured in profiles %s and return value %d. Unlock markerListMutex\n", deNameSpace[0], ret);
-        EVENT_DEBUG("%s --out\n", __FUNCTION__);
-        return T2ERROR_SUCCESS;
-    }
-
-    rbusValueType_t type_t = rbusValue_GetType(paramValue_t);
-    if(type_t != RBUS_OBJECT)
-    {
-        EVENT_ERROR("rbus mode : Unexpected data object received for %s get query \n", deNameSpace[0]);
-        rbusValue_Release(paramValue_t);
-        pthread_mutex_unlock(&markerListMutex);
-        EVENT_DEBUG("Unlock markerListMutex\n");
-        EVENT_DEBUG("%s --out\n", __FUNCTION__);
-        return T2ERROR_FAILURE;
-    }
-
-    rbusObject_t objectValue = rbusValue_GetObject(paramValue_t);
-    if(objectValue)
-    {
-        eventMarkerMap = hash_map_create();
-        rbusProperty_t rbusPropertyList = rbusObject_GetProperties(objectValue);
-        EVENT_DEBUG("\t rbus mode :  Update event map for component %s with below events : \n", componentName);
-        while(NULL != rbusPropertyList)
-        {
-            const char* eventname = rbusProperty_GetName(rbusPropertyList);
-            if(eventname && strlen(eventname) > 0)
-            {
-                EVENT_DEBUG("\t %s\n", eventname);
-                hash_map_put(eventMarkerMap, (void*) strdup(eventname), (void*) strdup(eventname), free);
-            }
-            rbusPropertyList = rbusProperty_GetNext(rbusPropertyList);
-        }
-    }
-    else
-    {
-        EVENT_ERROR("rbus mode : No configured event markers for %s \n", componentName);
-    }
-    EVENT_DEBUG("Unlock markerListMutex\n");
-    pthread_mutex_unlock(&markerListMutex);
-    rbusValue_Release(paramValue_t);
-    EVENT_DEBUG("%s --out\n", __FUNCTION__);
-    return status;
-
-}
-
-static void rbusEventReceiveHandler(rbusHandle_t handle, rbusEvent_t const* event, rbusEventSubscription_t* subscription)
-{
-    (void)handle;//To fix compiler warning.
-    (void)subscription;//To fix compiler warning.
-    const char* eventName = event->name;
-    if(eventName)
-    {
-        if(0 == strcmp(eventName, T2_PROFILE_UPDATED_NOTIFY))
-        {
-            doPopulateEventMarkerList();
-        }
-    }
-    else
-    {
-        EVENT_ERROR("eventName is null \n");
-    }
-}
-
 static bool isCachingRequired( )
 {
 
@@ -705,30 +564,7 @@ static bool isCachingRequired( )
 
     if(!isT2Ready)
     {
-        if(componentName && (0 != strcmp(componentName, "telemetry_client")))
-        {
-            // From other binary applications in rbus mode if t2 daemon is yet to determine state of component specific config from cloud, enable cache
-            if((t2ReadyStatus & T2_STATE_COMPONENT_READY) == 0)
-            {
-                return true;
-            }
-            else
-            {
-                rbusError_t ret = RBUS_ERROR_SUCCESS;
-                doPopulateEventMarkerList();
-                ret = rbusEvent_Subscribe(bus_handle, T2_PROFILE_UPDATED_NOTIFY, rbusEventReceiveHandler, "T2Event", 0);
-                if(ret != RBUS_ERROR_SUCCESS)
-                {
-                    EVENT_ERROR("Unable to subscribe to event %s with rbus error code : %d\n", T2_PROFILE_UPDATED_NOTIFY, ret);
-                    EVENT_DEBUG("Unable to subscribe to event %s with rbus error code : %d\n", T2_PROFILE_UPDATED_NOTIFY, ret);
-                }
-                isT2Ready = true;
-            }
-        }
-        else
-        {
-            isT2Ready = true;
-        }
+        isT2Ready = true;
     }
 
     return false;

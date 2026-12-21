@@ -399,13 +399,16 @@ void datamodel_unInit(void)
     pthread_mutex_lock(&rpMsgMutex);
     pthread_cond_signal(&msg_Cond);
     pthread_mutex_unlock(&rpMsgMutex);
+    pthread_mutex_lock(&tmpRpMutex);
+    pthread_cond_signal(&tmpRpCond);
+    pthread_mutex_unlock(&tmpRpMutex);
     pthread_join(rpThread, NULL);
+    pthread_join(rpMsgThread, NULL);
+    pthread_join(tmpRpThread, NULL);
     pthread_mutex_destroy(&rpMutex);
     pthread_cond_destroy(&rpCond);
-    pthread_join(rpMsgThread, NULL);
     pthread_mutex_destroy(&rpMsgMutex);
     pthread_cond_destroy(&msg_Cond);
-    pthread_join(tmpRpThread, NULL);
     pthread_mutex_destroy(&tmpRpMutex);
     pthread_cond_destroy(&tmpRpCond);
 

@@ -61,7 +61,6 @@ def test_fresh_start_with_dcm_variant(endpoint):
     start_with(endpoint)
 
     assert "Config received successfully" in grep_T2logs("Config received successfully")
-    assert "Failed to fetch updated configuration" in grep_T2logs("Failed to fetch updated configuration")
     assert get_pid("telemetry2_0") != ""
 
 

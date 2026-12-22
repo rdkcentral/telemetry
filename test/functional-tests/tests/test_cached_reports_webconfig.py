@@ -75,6 +75,17 @@ def restart_clean():
     assert get_pid("telemetry2_0") != ""
 
 
+CRASHES = []
+
+
+def ensure_daemon(test_name):
+    """Restart a dead daemon so one crash does not fail the remaining tests."""
+    if get_pid("telemetry2_0") == "":
+        tail = run_shell_command("tail -n 60 /opt/logs/telemetry2_0.txt.0")
+        CRASHES.append(f"daemon was not running before {test_name}; last log lines:\n{tail}")
+        restart_clean()
+
+
 @pytest.mark.run(order=1)
 def test_failed_upload_is_cached_and_persisted():
     restart_clean()
@@ -96,6 +107,7 @@ def test_cached_report_limit_is_enforced():
 
 @pytest.mark.run(order=3)
 def test_cached_reports_sent_after_endpoint_recovers():
+    ensure_daemon("recovers")
     clear_T2logs()
     push_blob(make_profile("CR_HTTP", hash_suffix="2", url=GOOD_URL))
     sleep(35)
@@ -111,6 +123,7 @@ def rbus_profile(name, method, hash_suffix="1"):
 
 @pytest.mark.run(order=4)
 def test_rbus_method_failure_is_cached_then_resent():
+    ensure_daemon("rbus_sink")
     clear_T2logs()
     run_shell_command(f"touch {SINK_FAIL_FLAG}")
     push_blob(rbus_profile("CR_RbusSink", "Device.X_T2TEST_Table.ReportSink()"))
@@ -128,6 +141,7 @@ def test_rbus_method_failure_is_cached_then_resent():
 
 @pytest.mark.run(order=5)
 def test_rbus_method_that_never_responds():
+    ensure_daemon("rbus_hang")
     clear_T2logs()
     push_blob(rbus_profile("CR_RbusHang", "Device.X_T2TEST_Table.ReportHang()"))
     sleep(70)
@@ -139,6 +153,7 @@ def test_rbus_method_that_never_responds():
 
 @pytest.mark.run(order=6)
 def test_rbus_method_missing():
+    ensure_daemon("rbus_missing")
     clear_T2logs()
     push_blob(rbus_profile("CR_RbusMissing", "Device.X_T2TEST_Table.Missing()"))
     sleep(30)
@@ -150,6 +165,7 @@ def test_rbus_method_missing():
 # ----------------------------------------------------------- webconfig blobs
 @pytest.mark.run(order=5)
 def test_webconfig_envelope_profile():
+    ensure_daemon("wc_profile")
     clear_T2logs()
     document = make_profile("WC_Profile")
     document["subdoc_name"] = "telemetry"
@@ -164,6 +180,7 @@ def test_webconfig_envelope_profile():
 
 @pytest.mark.run(order=6)
 def test_webconfig_envelope_with_new_version():
+    ensure_daemon("wc_new_version")
     clear_T2logs()
     document = make_profile("WC_Profile", hash_suffix="2")
     document["subdoc_name"] = "telemetry"
@@ -178,6 +195,7 @@ def test_webconfig_envelope_with_new_version():
 
 @pytest.mark.run(order=7)
 def test_webconfig_envelope_with_empty_profiles():
+    ensure_daemon("wc_empty")
     clear_T2logs()
     push_blob({"profiles": [], "subdoc_name": "telemetry", "transaction_id": 4323, "version": 9})
     sleep(10)
@@ -187,6 +205,7 @@ def test_webconfig_envelope_with_empty_profiles():
 # ------------------------------------------------------------- invalid blobs
 @pytest.mark.run(order=8)
 def test_invalid_msgpack_blobs():
+    ensure_daemon("invalid_blobs")
     clear_T2logs()
     valid = msgpack.packb(make_profile("INV_Truncated"))
     for raw in (b"\xc1\xc1\xc1\xc1", valid[: len(valid) // 2], b"\x00"):
@@ -200,6 +219,7 @@ def test_invalid_msgpack_blobs():
 
 @pytest.mark.run(order=9)
 def test_profile_json_that_is_not_valid():
+    ensure_daemon("invalid_json")
     rbus_set_data(T2_REPORT_PROFILE_PARAM, "string", "{ this is not json")
     sleep(3)
     rbus_set_data(T2_REPORT_PROFILE_PARAM, "string", '{"profiles": "oops"}')
@@ -207,3 +227,9 @@ def test_profile_json_that_is_not_valid():
     rbus_set_data(T2_REPORT_PROFILE_PARAM, "string", "")
     sleep(3)
     assert get_pid("telemetry2_0") != ""
+
+
+@pytest.mark.run(order=99)
+def test_daemon_did_not_crash_during_suite():
+    ensure_daemon("end_of_suite")
+    assert not CRASHES, "\n\n".join(CRASHES)

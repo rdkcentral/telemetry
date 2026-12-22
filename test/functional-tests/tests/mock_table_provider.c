@@ -128,12 +128,36 @@ static rbusError_t setHandler(rbusHandle_t h, rbusProperty_t prop, rbusSetHandle
     return RBUS_ERROR_SUCCESS;
 }
 
-static rbusDataElement_t dataElements[TOTAL_PARAMS + 1]; /* +1 for table element */
+static rbusDataElement_t dataElements[TOTAL_PARAMS + 3]; /* table element + 2 methods */
+
+/* ReportSink() succeeds unless /tmp/t2_sink_fail exists */
+static rbusError_t sinkMethodHandler(rbusHandle_t h, char const *methodName, rbusObject_t inParams,
+                                     rbusObject_t outParams, rbusMethodAsyncHandle_t asyncHandle)
+{
+    (void)h;
+    (void)methodName;
+    (void)inParams;
+    (void)outParams;
+    (void)asyncHandle;
+    return (access("/tmp/t2_sink_fail", F_OK) == 0) ? RBUS_ERROR_BUS_ERROR : RBUS_ERROR_SUCCESS;
+}
+
+/* ReportHang() accepts the call and never sends the async response */
+static rbusError_t hangMethodHandler(rbusHandle_t h, char const *methodName, rbusObject_t inParams,
+                                     rbusObject_t outParams, rbusMethodAsyncHandle_t asyncHandle)
+{
+    (void)h;
+    (void)methodName;
+    (void)inParams;
+    (void)outParams;
+    (void)asyncHandle;
+    return RBUS_ERROR_ASYNC_RESPONSE;
+}
 
 static void exitHandler(int sig)
 {
     printf("mock_table_provider: caught signal %d, exiting\n", sig);
-    rbus_unregDataElements(handle, TOTAL_PARAMS + 1, dataElements);
+    rbus_unregDataElements(handle, TOTAL_PARAMS + 3, dataElements);
     rbus_close(handle);
     exit(0);
 }
@@ -175,7 +199,14 @@ int main(void)
     dataElements[TOTAL_PARAMS].cbTable.eventSubHandler = NULL;
     dataElements[TOTAL_PARAMS].cbTable.methodHandler = NULL;
 
-    rc = rbus_regDataElements(handle, TOTAL_PARAMS + 1, dataElements);
+    dataElements[TOTAL_PARAMS + 1].name = "Device.X_T2TEST_Table.ReportSink()";
+    dataElements[TOTAL_PARAMS + 1].type = RBUS_ELEMENT_TYPE_METHOD;
+    dataElements[TOTAL_PARAMS + 1].cbTable.methodHandler = sinkMethodHandler;
+    dataElements[TOTAL_PARAMS + 2].name = "Device.X_T2TEST_Table.ReportHang()";
+    dataElements[TOTAL_PARAMS + 2].type = RBUS_ELEMENT_TYPE_METHOD;
+    dataElements[TOTAL_PARAMS + 2].cbTable.methodHandler = hangMethodHandler;
+
+    rc = rbus_regDataElements(handle, TOTAL_PARAMS + 3, dataElements);
     if (rc != RBUS_ERROR_SUCCESS)
     {
         printf("mock_table_provider: rbus_regDataElements failed: %d\n", rc);
@@ -183,7 +214,7 @@ int main(void)
         return 1;
     }
 
-    printf("mock_table_provider: registered %d elements, running...\n", TOTAL_PARAMS + 1);
+    printf("mock_table_provider: registered %d elements, running...\n", TOTAL_PARAMS + 3);
 
     signal(SIGINT, exitHandler);
     signal(SIGTERM, exitHandler);

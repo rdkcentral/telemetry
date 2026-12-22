@@ -103,13 +103,18 @@ def test_exec_reload():
 # Test SIGTERM working scenario
 @pytest.mark.run(order=7)
 def test_Terminal_signal():
-    #sigterm_telemetry(get_pid("telemetry2_0"))
+    clear_T2logs()
     print(kill_telemetry(15))
-    sleep(30)
-    #There is an issue single sigterm is not working
-    print(kill_telemetry(15))
-    sleep(3)
-    #check_BootUp_flags(False)
+    for _ in range(30):
+        if get_pid("telemetry2_0") == "":
+            break
+        sleep(1)
+    assert get_pid("telemetry2_0") == ""
+    assert "Shutdown signal received, terminating" in grep_T2logs("Shutdown signal received, terminating")
+    assert "Uninit XConf Client Successful" in grep_T2logs("Uninit XConf Client Successful")
+    assert "ReportProfiles_uninit --out" in grep_T2logs("ReportProfiles_uninit --out")
+    assert "datamodel_unInit --out" in grep_T2logs("datamodel_unInit --out")
+    check_BootUp_flags(False)
 
 # Test telemetry2_0 has exited
 @pytest.mark.run(order=8)

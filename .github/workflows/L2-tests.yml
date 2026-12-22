@@ -66,15 +66,39 @@ jobs:
         run: |
           docker run -d --name native-platform --link mockxconf -e ENABLE_MTLS=true -v ${{ github.workspace }}:/mnt/L2_CONTAINER_SHARED_VOLUME ghcr.io/rdkcentral/docker-device-mgt-service-test/native-platform:latest
 
-      - name: Enter Inside Platform native container and run L2 Test
+      - name: Enter Inside Platform native container and run L2 Test with coverage
         run: |
-          docker exec -i native-platform /bin/bash -c "cd /mnt/L2_CONTAINER_SHARED_VOLUME/ && sh build_inside_container.sh && export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib/x86_64-linux-gnu:/lib/aarch64-linux-gnu:/usr/local/lib: && sh test/run_l2.sh"
+          docker exec -e T2_COVERAGE_MODE=1 -i native-platform /bin/bash -c 'cd /mnt/L2_CONTAINER_SHARED_VOLUME/ && sh build_inside_container.sh && export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib/x86_64-linux-gnu:/lib/aarch64-linux-gnu:/usr/local/lib && sh test/run_l2.sh'
 
-      - name: Copy l2 test results to runner
+      - name: Copy L2 test and coverage results to runner
+        if: always()
         run: |
-          docker cp native-platform:/tmp/l2_test_report /tmp/L2_TEST_RESULTS
-          ls -l
-          ls -l /tmp/L2_TEST_RESULTS
+          rm -rf /tmp/L2_TEST_RESULTS /tmp/L2_COVERAGE
+          docker cp native-platform:/tmp/l2_test_report /tmp/L2_TEST_RESULTS || true
+          docker cp native-platform:/tmp/l2_coverage /tmp/L2_COVERAGE || true
+
+      - name: Publish L2 line coverage summary
+        if: always()
+        run: |
+          if [ -f /tmp/L2_COVERAGE/coverage_summary.txt ]; then
+            echo "## Telemetry L2 Line Coverage" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 3 /tmp/L2_COVERAGE/coverage_summary.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Telemetry L2 Line Coverage" >> "$GITHUB_STEP_SUMMARY"
+            echo "Coverage report was not generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload L2 coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: telemetry-l2-coverage
+          path: |
+            /tmp/L2_COVERAGE
+            /tmp/L2_TEST_RESULTS
+          if-no-files-found: warn
   upload-test-results:
     name: Upload L2 test results to automatic test result management system
     needs: execute-L2-tests-on-pr

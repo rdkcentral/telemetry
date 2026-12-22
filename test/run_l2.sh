@@ -35,6 +35,7 @@ if ! grep -q "PERSISTENT_PATH=/opt/" /etc/include.properties; then
 fi
 
 gcc test/functional-tests/tests/app.c -o test/functional-tests/tests/t2_app -ltelemetry_msgsender -lt2utils
+gcc test/functional-tests/tests/event_sender.c -o test/functional-tests/tests/event_sender -ltelemetry_msgsender -lt2utils
 
 # Compile mock table provider for dataModelTable L2 tests
 gcc -o test/functional-tests/tests/mock_table_provider test/functional-tests/tests/mock_table_provider.c \
@@ -46,6 +47,14 @@ test/functional-tests/tests/mock_table_provider &
 MOCK_TABLE_PROVIDER_PID=$!
 sleep 2
 
+# L2 line coverage (requires a build made with T2_COVERAGE_MODE=1)
+COV_DIR="/tmp/l2_coverage"
+if [ -n "$T2_COVERAGE_MODE" ]; then
+    mkdir -p "$COV_DIR"
+    lcov --zerocounters --directory "$top_srcdir"
+    lcov --capture --initial --directory "$top_srcdir" --output-file "$COV_DIR/coverage_base.info"
+fi
+
 final_result=0
 # removing --exitfirst flag as it is causing the test to exit after first failure
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/runs_as_daemon.json test/functional-tests/tests/test_runs_as_daemon.py || final_result=1
@@ -53,9 +62,28 @@ pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/boo
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/xconf_communications.json test/functional-tests/tests/test_xconf_communications.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/msg_packet.json test/functional-tests/tests/test_multiprofile_msgpacket.py || final_result=1
 pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/datamodeltable.json test/functional-tests/tests/test_datamodeltable.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/event_cache.json test/functional-tests/tests/test_event_cache.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/msgpack_datamodeltable.json test/functional-tests/tests/test_msgpack_datamodeltable.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/backup_logs_sync.json test/functional-tests/tests/test_backup_logs_sync.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/profile_variants.json test/functional-tests/tests/test_profile_variants.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/cached_reports_webconfig.json test/functional-tests/tests/test_cached_reports_webconfig.py || final_result=1
+pytest -v --json-report --json-report-summary --json-report-file $RESULT_DIR/xconf_variants.json test/functional-tests/tests/test_xconf_variants.py || final_result=1
 
 # Stop mock table provider
 kill $MOCK_TABLE_PROVIDER_PID 2>/dev/null
+
+if [ -n "$T2_COVERAGE_MODE" ]; then
+    lcov --capture --directory "$top_srcdir" --output-file "$COV_DIR/coverage_test.info"
+    lcov --add-tracefile "$COV_DIR/coverage_base.info" --add-tracefile "$COV_DIR/coverage_test.info" \
+         --output-file "$COV_DIR/coverage_merged.info"
+    # Scope: all of source/ except source/test
+    lcov --extract "$COV_DIR/coverage_merged.info" "$top_srcdir/source/*" --output-file "$COV_DIR/coverage_src.info"
+    lcov --remove "$COV_DIR/coverage_src.info" "$top_srcdir/source/test/*" --output-file "$COV_DIR/coverage.info"
+    lcov --list "$COV_DIR/coverage.info" > "$COV_DIR/coverage_summary.txt"
+    genhtml "$COV_DIR/coverage.info" --output-directory "$COV_DIR/html" --title "Telemetry L2 Coverage"
+    echo "L2 coverage summary: $COV_DIR/coverage_summary.txt"
+    tail -n 3 "$COV_DIR/coverage_summary.txt"
+fi
 
 if [ $final_result -ne 0 ]; then
     echo "Some tests failed. Please check the JSON reports in $RESULT_DIR for details."

@@ -33,6 +33,7 @@ extern "C" {
 #include "datamodel.h"
 #include "t2markers.h"
 #include "reportprofiles.h"
+#include "persistence.h"
 #include "profilexconf.h"
 #include "t2eventreceiver.h"
 #include "msgpack.h"
@@ -737,6 +738,177 @@ TEST_F(ProfileLifecycleTest, StoreMarkerEvent_AccumulateRecordsTimestampsAndStop
 
     EXPECT_EQ(Profile_storeMarkerEvent("AccumulateProfile", &event), T2ERROR_SUCCESS);
     EXPECT_EQ(Vector_Size(marker->u.accumulatedValues), (size_t)MAX_ACCUMULATE + 1);
+}
+
+static bool g_reportCompleteCallbackRan = false;
+static void recordReportComplete(char *) {
+    g_reportCompleteCallbackRan = true;
+}
+
+// Runs the real report thread; real file I/O is used so report caching can touch persistence.
+class ProfileReportThreadTest : public ProfileLifecycleTest {
+protected:
+    void SetUp() override {
+        ProfileLifecycleTest::SetUp();
+        delete g_fileIOMock;
+        g_fileIOMock = nullptr;
+        delete g_systemMock;
+        g_systemMock = nullptr;
+        g_reportCompleteCallbackRan = false;
+        EXPECT_CALL(*g_schedulerMock, getLapsedTime(_, _, _)).WillRepeatedly(Return(0));
+        EXPECT_CALL(*g_schedulerMock, unregisterProfileFromScheduler(_)).WillRepeatedly(Return(T2ERROR_SUCCESS));
+    }
+
+    Profile *addReportProfile(const char *name, const char *protocol = "HTTP") {
+        Profile *profile = addTestProfile(name);
+        profile->enable = true;
+        profile->encodingType = strdup("JSON");
+        profile->protocol = protocol ? strdup(protocol) : nullptr;
+        profile->RootName = strdup("Report");
+        profile->jsonEncoding = (JSONEncoding *)calloc(1, sizeof(JSONEncoding));
+        profile->jsonEncoding->reportFormat = JSONRF_KEYVALUEPAIR;
+        profile->grepSeekProfile = createGrepSeekProfile(0);
+        Vector_Create(&profile->cachedReportList);
+        profile->t2HTTPDest = (T2HTTP *)calloc(1, sizeof(T2HTTP));
+        profile->t2HTTPDest->URL = strdup("https://collector.example/upload");
+        pthread_mutex_init(&profile->reportInProgressMutex, nullptr);
+        pthread_cond_init(&profile->reportInProgressCond, nullptr);
+        pthread_mutex_init(&profile->triggerCondMutex, nullptr);
+        return profile;
+    }
+
+    EventMarker *addAbsoluteMarker(Profile *profile, const char *markerName, const char *value) {
+        EventMarker *marker = (EventMarker *)calloc(1, sizeof(EventMarker));
+        marker->markerName = strdup(markerName);
+        marker->mType = MTYPE_ABSOLUTE;
+        marker->u.markerValue = strdup(value);
+        Vector_PushBack(profile->eMarkerList, marker);
+        return marker;
+    }
+
+    // Waits on the profile's own condition until the current report pass finishes.
+    bool waitForReport(Profile *profile) {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 10;
+        int rc = 0;
+        pthread_mutex_lock(&profile->reportInProgressMutex);
+        while(profile->reportInProgress && rc == 0) {
+            rc = pthread_cond_timedwait(&profile->reportInProgressCond, &profile->reportInProgressMutex, &deadline);
+        }
+        bool finished = !profile->reportInProgress;
+        pthread_mutex_unlock(&profile->reportInProgressMutex);
+        return finished;
+    }
+
+    // Runs one report pass, then deleteProfile stops and joins the report thread.
+    void runReportAndDelete(Profile *profile) {
+        std::string name = profile->name;
+        NotifyTimeout(name.c_str(), false);
+        ASSERT_TRUE(waitForReport(profile));
+        ASSERT_EQ(deleteProfile(name.c_str()), T2ERROR_SUCCESS);
+    }
+};
+
+// A pass builds the JSON report from event markers and uploads it to the configured HTTP URL.
+TEST_F(ProfileReportThreadTest, ReportThread_BuildsJsonReportAndUploadsOverHttp) {
+    Profile *profile = addReportProfile("UploadProfile");
+    addAbsoluteMarker(profile, "StatusMarker", "online");
+    std::string url;
+    std::string payload;
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _))
+        .WillOnce(Invoke([&](char *httpUrl, char *report) {
+            url = httpUrl;
+            payload = report;
+            return T2ERROR_SUCCESS;
+        }));
+
+    runReportAndDelete(profile);
+
+    EXPECT_EQ(url, "https://collector.example/upload");
+    EXPECT_THAT(payload, ::testing::HasSubstr("\"Report\""));
+    EXPECT_THAT(payload, ::testing::HasSubstr("\"StatusMarker\":\"online\""));
+}
+
+// A failed upload is cached (trimming at the limit) and flushed after the next successful upload.
+TEST_F(ProfileReportThreadTest, ReportThread_CachesFailedReportAndFlushesItAfterSuccessfulUpload) {
+    Profile *profile = addReportProfile("CacheProfile");
+    EventMarker *marker = addAbsoluteMarker(profile, "CacheMarker", "first");
+    for(int i = 0; i < MAX_CACHED_REPORTS + 1; i++) {
+        Vector_PushBack(profile->cachedReportList, strdup("old"));
+    }
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _))
+        .WillOnce(Return(T2ERROR_FAILURE))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+    EXPECT_CALL(*g_profileMock, sendCachedReportsOverHTTP(_, _))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+
+    NotifyTimeout("CacheProfile", false);
+    ASSERT_TRUE(waitForReport(profile));
+    ASSERT_EQ(Vector_Size(profile->cachedReportList), (size_t)MAX_CACHED_REPORTS);
+    EXPECT_THAT(static_cast<char *>(Vector_At(profile->cachedReportList, MAX_CACHED_REPORTS - 1)),
+                ::testing::HasSubstr("REPORT_TYPE"));
+
+    marker->u.markerValue = strdup("second");
+    runReportAndDelete(profile);
+    removeProfileFromDisk(CACHED_MESSAGE_PATH, "CacheProfile");
+}
+
+// With no data to report, the pass ends without any upload.
+TEST_F(ProfileReportThreadTest, ReportThread_SkipsUploadWhenThereIsNothingToReport) {
+    Profile *profile = addReportProfile("EmptyProfile");
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _)).Times(0);
+
+    runReportAndDelete(profile);
+}
+
+// Unsupported report formats, incomplete profiles and unsupported protocols never upload.
+TEST_F(ProfileReportThreadTest, ReportThread_RejectsUnsupportedFormatIncompleteAndUnknownProtocolProfiles) {
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _)).Times(0);
+
+    Profile *hierarchy = addReportProfile("HierarchyProfile");
+    hierarchy->jsonEncoding->reportFormat = JSONRF_OBJHIERARCHY;
+    addAbsoluteMarker(hierarchy, "Marker", "value");
+    runReportAndDelete(hierarchy);
+
+    Profile *incomplete = addReportProfile("IncompleteProfile", nullptr);
+    addAbsoluteMarker(incomplete, "Marker", "value");
+    runReportAndDelete(incomplete);
+
+    Profile *unknown = addReportProfile("UnknownProtocolProfile", "FTP");
+    addAbsoluteMarker(unknown, "Marker", "value");
+    runReportAndDelete(unknown);
+}
+
+// A max upload latency delays the upload until the computed deadline, then sends once.
+TEST_F(ProfileReportThreadTest, ReportThread_HonoursMaxUploadLatencyBeforeUploading) {
+    Profile *profile = addReportProfile("LatencyProfile");
+    profile->maxUploadLatency = 2;
+    addAbsoluteMarker(profile, "LatencyMarker", "value");
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _)).WillOnce(Return(T2ERROR_SUCCESS));
+
+    runReportAndDelete(profile);
+}
+
+// A trigger-condition report includes the condition payload and notifies the completion callback.
+TEST_F(ProfileReportThreadTest, ReportThread_IncludesTriggerConditionAndNotifiesCompletion) {
+    Profile *profile = addReportProfile("TriggerProfile");
+    profile->callBackOnReportGenerationComplete = recordReportComplete;
+    profile->jsonReportObj = cJSON_CreateObject();
+    cJSON_AddStringToObject(profile->jsonReportObj, "TriggerRef", "Device.Trigger.Value");
+    pthread_mutex_lock(&profile->triggerCondMutex);
+    profile->triggerReportOnCondition = true;
+    std::string payload;
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _))
+        .WillOnce(Invoke([&](char *, char *report) {
+            payload = report;
+            return T2ERROR_SUCCESS;
+        }));
+
+    runReportAndDelete(profile);
+
+    EXPECT_THAT(payload, ::testing::HasSubstr("TriggerRef"));
+    EXPECT_TRUE(g_reportCompleteCallbackRan);
 }
 
 class ProfileMarkerStorageTest : public ProfileTest,
@@ -2008,4 +2180,3 @@ TEST_F(ProfileTest, createComponentDataElements) {
     EXPECT_CALL(*g_vectorMock, Vector_Size(_)).Times(::testing::AtMost(1)).WillRepeatedly(Return(0));
     createComponentDataElements();
 }
-

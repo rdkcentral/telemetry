@@ -20,6 +20,9 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <string>
+#include <condition_variable>
+#include <mutex>
+#include <vector>
 #include <thread>                                                                                         
 #include <chrono> 
 
@@ -82,6 +85,92 @@ protected:
     g_t2markersMock = nullptr;
     }
 };
+
+class EventReceiverDeliveryTest : public t2markersTestFixture {
+protected:
+    std::mutex deliveryMutex;
+    std::condition_variable deliveryReady;
+    std::vector<std::string> deliveries;
+
+    void SetUp() override {
+        t2markersTestFixture::SetUp();
+        ASSERT_EQ(initT2MarkerComponentMap(), T2ERROR_SUCCESS);
+        EXPECT_CALL(*g_t2markersMock, isRbusEnabled()).WillRepeatedly(Return(false));
+        EXPECT_CALL(*g_t2markersMock, registerForTelemetryEvents(T2ER_PushDataWithDelim))
+            .WillOnce(Return(T2ERROR_SUCCESS));
+        ASSERT_EQ(T2ER_Init(), T2ERROR_SUCCESS);
+    }
+
+    void TearDown() override {
+        T2ER_Uninit();
+        clearT2MarkerComponentMap();
+        destroyT2MarkerComponentMap();
+        t2markersTestFixture::TearDown();
+    }
+
+    T2ERROR recordDelivery(char *profile, T2Event *event) {
+        std::lock_guard<std::mutex> lock(deliveryMutex);
+        deliveries.push_back(std::string(profile) + ":" + event->name + "=" + event->value);
+        deliveryReady.notify_all();
+        return T2ERROR_SUCCESS;
+    }
+
+    bool waitForDeliveries(size_t count) {
+        std::unique_lock<std::mutex> lock(deliveryMutex);
+        return deliveryReady.wait_for(lock, std::chrono::seconds(5), [&] { return deliveries.size() >= count; });
+    }
+};
+
+// Both input formats deliver the marker value to every subscribed profile.
+TEST_F(EventReceiverDeliveryTest, DelimitedAndDirectEventsReachAllSubscribedProfiles) {
+    ASSERT_EQ(addT2EventMarker("Iteration3Event", "iteration3", "first", 0), T2ERROR_SUCCESS);
+    ASSERT_EQ(addT2EventMarker("Iteration3Event", "iteration3", "second", 0), T2ERROR_SUCCESS);
+    EXPECT_CALL(*g_t2markersMock, ReportProfiles_storeMarkerEvent(_, _))
+        .Times(4).WillRepeatedly(Invoke([this](char *profile, T2Event *event) {
+            return recordDelivery(profile, event);
+        }));
+    char delimited[] = "Iteration3Event<#=#>queued";
+    T2ER_PushDataWithDelim(delimited, nullptr);
+    ASSERT_EQ(T2ER_StartDispatchThread(), T2ERROR_SUCCESS);
+    ASSERT_TRUE(waitForDeliveries(2));
+    char name[] = "Iteration3Event";
+    char value[] = "live";
+    T2ER_Push(strdup(name), strdup(value));
+    ASSERT_TRUE(waitForDeliveries(4));
+    T2ER_Uninit();
+    EXPECT_THAT(deliveries, ::testing::UnorderedElementsAre(
+        "first:Iteration3Event=queued", "second:Iteration3Event=queued",
+        "first:Iteration3Event=live", "second:Iteration3Event=live"));
+}
+
+// Malformed, oversized, and unsubscribed events are discarded while the next valid event still arrives.
+TEST_F(EventReceiverDeliveryTest, RejectsInvalidEventsWithoutBlockingValidDelivery) {
+    ASSERT_EQ(addT2EventMarker("Iteration3Event", "iteration3", "recipient", 0), T2ERROR_SUCCESS);
+    EXPECT_CALL(*g_t2markersMock, ReportProfiles_storeMarkerEvent(StrEq("recipient"), _))
+        .WillOnce(Invoke([this](char *profile, T2Event *event) {
+            return recordDelivery(profile, event);
+        }));
+    char name[] = "Iteration3Event";
+    char value[] = "valid";
+    char missingDelimiter[] = "Iteration3Event";
+    char emptyName[] = "<#=#>invalid";
+    std::string oversizedValue(4097, 'x');
+    std::string oversizedDelimited = std::string(name) + "<#=#>" + oversizedValue;
+    T2ER_Push(nullptr, value);
+    T2ER_Push(name, nullptr);
+    T2ER_Push(strdup(name), strdup(oversizedValue.c_str()));
+    T2ER_PushDataWithDelim(nullptr, nullptr);
+    T2ER_PushDataWithDelim(missingDelimiter, nullptr);
+    T2ER_PushDataWithDelim(emptyName, nullptr);
+    T2ER_PushDataWithDelim(&oversizedDelimited[0], nullptr);
+    char unknown[] = "UnsubscribedIteration3Event";
+    T2ER_Push(strdup(unknown), strdup(value));
+    T2ER_Push(strdup(name), strdup(value));
+    ASSERT_EQ(T2ER_StartDispatchThread(), T2ERROR_SUCCESS);
+    ASSERT_TRUE(waitForDeliveries(1));
+    T2ER_Uninit();
+    EXPECT_THAT(deliveries, ::testing::ElementsAre("recipient:Iteration3Event=valid"));
+}
 
 //Test the initialization of t2markers
 TEST_F(t2markersTestFixture, test_t2markers_init) 

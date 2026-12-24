@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <chrono>
+#include <memory>
 extern "C" {
 #include "telemetry_busmessage_sender.h"
 #include "utils/t2collection.h"
@@ -324,6 +325,71 @@ TEST_F(datamodelTestFixture, datamodel_getSavedMsgpackProfilesasString_sucess)
     if (savedProfiles) {
         free(savedProfiles);
     }
+}
+
+// A saved JSON profile exposes its hash in the envelope and preserves the remaining configuration.
+TEST_F(datamodelTestFixture, SavedJsonProfiles_ReconstructsProfileEnvelope) {
+    const char config[] = "{\"Hash\":\"iteration3-hash\",\"Protocol\":\"HTTP\",\"ReportingInterval\":60}";
+    struct dirent entry = {};
+    strcpy(entry.d_name, "Iteration3Saved");
+    DIR *directory = reinterpret_cast<DIR *>(&entry);
+    EXPECT_CALL(*g_fileIOMock, opendir(StrEq(REPORTPROFILES_PERSISTENCE_PATH)))
+        .WillOnce(Return(directory));
+    EXPECT_CALL(*g_fileIOMock, readdir(directory))
+        .WillOnce(Return(&entry)).WillOnce(Return(nullptr));
+    EXPECT_CALL(*g_fileIOMock, open(StrEq(REPORTPROFILES_PERSISTENCE_PATH "Iteration3Saved"), _))
+        .WillOnce(Return(71));
+    EXPECT_CALL(*g_fileIOMock, fstat(71, _))
+        .WillOnce(Invoke([&](int, struct stat *status) {
+            memset(status, 0, sizeof(*status));
+            status->st_size = sizeof(config) - 1;
+            return 0;
+        }));
+    EXPECT_CALL(*g_fileIOMock, read(71, _, sizeof(config) - 1))
+        .WillOnce(Invoke([&](int, void *buffer, size_t count) -> ssize_t {
+            memcpy(buffer, config, count);
+            return count;
+        }));
+    EXPECT_CALL(*g_fileIOMock, close(71)).WillOnce(Return(0));
+    EXPECT_CALL(*g_fileIOMock, closedir(directory)).WillOnce(Return(0));
+
+    char *saved = nullptr;
+    datamodel_getSavedJsonProfilesasString(&saved);
+    std::unique_ptr<char, decltype(&free)> savedOwner(saved, free);
+    ASSERT_NE(saved, nullptr);
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_Parse(saved), cJSON_Delete);
+    ASSERT_NE(root, nullptr);
+    cJSON *profiles = cJSON_GetObjectItem(root.get(), "Profiles");
+    ASSERT_EQ(cJSON_GetArraySize(profiles), 1);
+    cJSON *profile = cJSON_GetArrayItem(profiles, 0);
+    EXPECT_STREQ(cJSON_GetStringValue(cJSON_GetObjectItem(profile, "name")), "Iteration3Saved");
+    EXPECT_STREQ(cJSON_GetStringValue(cJSON_GetObjectItem(profile, "Hash")), "iteration3-hash");
+    cJSON *value = cJSON_GetObjectItem(profile, "value");
+    EXPECT_EQ(cJSON_GetObjectItem(value, "Hash"), nullptr);
+    EXPECT_STREQ(cJSON_GetStringValue(cJSON_GetObjectItem(value, "Protocol")), "HTTP");
+    ASSERT_NE(cJSON_GetObjectItem(value, "ReportingInterval"), nullptr);
+    EXPECT_EQ(cJSON_GetObjectItem(value, "ReportingInterval")->valueint, 60);
+}
+
+// Successful saved-MessagePack reads return the full binary payload, including embedded NUL bytes.
+TEST_F(datamodelTestFixture, SavedMsgpackProfiles_PreservesBinaryPayload) {
+    const unsigned char payload[] = {0x81, 0xa1, 0x00, 0x01};
+    FILE *file = reinterpret_cast<FILE *>(0x1234);
+    EXPECT_CALL(*g_fileIOMock, fopen(_, StrEq("rb"))).WillOnce(Return(file));
+    EXPECT_CALL(*g_fileIOMock, fseek(file, 0L, SEEK_END)).WillOnce(Return(0));
+    EXPECT_CALL(*g_fileIOMock, ftell(file)).WillOnce(Return(sizeof(payload)));
+    EXPECT_CALL(*g_fileIOMock, fseek(file, 0L, SEEK_SET)).WillOnce(Return(0));
+    EXPECT_CALL(*g_fileIOMock, fread(_, 1u, sizeof(payload), file))
+        .WillOnce(Invoke([&](void *buffer, size_t, size_t count, FILE *) {
+            memcpy(buffer, payload, count);
+            return count;
+        }));
+    EXPECT_CALL(*g_fileIOMock, fclose(file)).WillOnce(Return(0));
+    char *saved = nullptr;
+    EXPECT_EQ(datamodel_getSavedMsgpackProfilesasString(&saved), sizeof(payload));
+    std::unique_ptr<char, decltype(&free)> savedOwner(saved, free);
+    ASSERT_NE(saved, nullptr);
+    EXPECT_EQ(memcmp(saved, payload, sizeof(payload)), 0);
 }
 
 //datamodel_getSavedMsgpackProfilesasString failure test

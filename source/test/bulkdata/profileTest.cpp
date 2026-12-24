@@ -33,6 +33,7 @@ extern "C" {
 #include "datamodel.h"
 #include "t2markers.h"
 #include "reportprofiles.h"
+#include "persistence.h"
 #include "profilexconf.h"
 #include "t2eventreceiver.h"
 #include "msgpack.h"
@@ -102,6 +103,32 @@ TEST_F(ProfileTest, FreeProfile_CleansUpGrepSeekProfile) {
         freeProfile(profile);
         FAIL() << "createGrepSeekProfile(0) failed";
     }
+
+    freeProfile(profile);
+}
+
+// freeProfile releases HTTP request URI parameters, including ones with null optional fields.
+TEST_F(ProfileTest, FreeProfile_CleansUpHttpRequestUriParameters) {
+    delete g_vectorMock;
+    g_vectorMock = nullptr;
+
+    Profile *profile = (Profile *)calloc(1, sizeof(Profile));
+    ASSERT_NE(profile, nullptr);
+    profile->t2HTTPDest = (T2HTTP *)calloc(1, sizeof(T2HTTP));
+    ASSERT_NE(profile->t2HTTPDest, nullptr);
+    ASSERT_EQ(Vector_Create(&profile->t2HTTPDest->RequestURIparamList), T2ERROR_SUCCESS);
+
+    HTTPReqParam *completeParam = (HTTPReqParam *)calloc(1, sizeof(HTTPReqParam));
+    ASSERT_NE(completeParam, nullptr);
+    completeParam->HttpName = strdup("query");
+    completeParam->HttpRef = strdup("Device.Info.SerialNumber");
+    completeParam->HttpValue = strdup("serial");
+    ASSERT_EQ(Vector_PushBack(profile->t2HTTPDest->RequestURIparamList, completeParam), T2ERROR_SUCCESS);
+
+    HTTPReqParam *partialParam = (HTTPReqParam *)calloc(1, sizeof(HTTPReqParam));
+    ASSERT_NE(partialParam, nullptr);
+    partialParam->HttpName = strdup("empty");
+    ASSERT_EQ(Vector_PushBack(profile->t2HTTPDest->RequestURIparamList, partialParam), T2ERROR_SUCCESS);
 
     freeProfile(profile);
 }
@@ -370,6 +397,518 @@ TEST_F(ProfileTest, TriggerReportOnCondition_SchedulerFailureKeepsActiveMutexOwn
     freeProfile(profile);
     Vector_Destroy(profiles, nullptr);
     test_reset_profile_list();
+}
+
+// Counter markers increment per event and get an alias-based _CT timestamp marker.
+TEST_F(ProfileTest, ProfileStoreMarkerEvent_CounterIncrementsAndSetsTimestamp) {
+    delete g_vectorMock;
+    g_vectorMock = nullptr;
+
+    Vector *profiles = nullptr;
+    Profile profile = {};
+    EventMarker marker = {};
+    ASSERT_EQ(Vector_Create(&profiles), T2ERROR_SUCCESS);
+    ASSERT_EQ(Vector_Create(&profile.eMarkerList), T2ERROR_SUCCESS);
+    profile.name = strdup("CounterProfile");
+    profile.enable = true;
+    marker.markerName = strdup("CounterMarker");
+    marker.alias = strdup("CounterAlias");
+    marker.mType = MTYPE_COUNTER;
+    marker.u.count = 4;
+    marker.reportTimestampParam = REPORTTIMESTAMP_UNIXEPOCH;
+    ASSERT_EQ(pthread_mutex_init(&profile.eventMutex, nullptr), 0);
+    ASSERT_EQ(Vector_PushBack(profile.eMarkerList, &marker), T2ERROR_SUCCESS);
+    ASSERT_EQ(Vector_PushBack(profiles, &profile), T2ERROR_SUCCESS);
+    test_set_profile_list(profiles);
+
+    T2Event event = {};
+    event.name = marker.markerName;
+    EXPECT_EQ(Profile_storeMarkerEvent(profile.name, &event), T2ERROR_SUCCESS);
+    EXPECT_EQ(marker.u.count, 5u);
+    ASSERT_STREQ(marker.markerName_CT, "CounterAlias_CT");
+    ASSERT_NE(marker.timestamp, nullptr);
+    EXPECT_GT(strtol(marker.timestamp, nullptr, 10), 0);
+
+    EXPECT_EQ(Profile_storeMarkerEvent(profile.name, &event), T2ERROR_SUCCESS);
+    EXPECT_EQ(marker.u.count, 6u);
+    ASSERT_NE(marker.timestamp, nullptr);
+    EXPECT_GT(strtol(marker.timestamp, nullptr, 10), 0);
+
+    test_reset_profile_list();
+    free(marker.timestamp);
+    free(marker.markerName_CT);
+    free(marker.alias);
+    free(marker.markerName);
+    pthread_mutex_destroy(&profile.eventMutex);
+    free(profile.name);
+    Vector_Destroy(profile.eMarkerList, nullptr);
+    Vector_Destroy(profiles, nullptr);
+}
+
+// Cleanup callback for the hash map returned by getProfileHashMap.
+static void freeHashElementWithData(void *data) {
+    hash_element_t *element = static_cast<hash_element_t *>(data);
+    free(element->key);
+    free(element->data);
+    free(element);
+}
+
+// Fixture with a real profile list and marker map; profiles are heap-built and freed by freeProfile.
+class ProfileLifecycleTest : public ProfileTest {
+protected:
+    Vector *profiles = nullptr;
+
+    void SetUp() override {
+        ProfileTest::SetUp();
+        delete g_vectorMock;
+        g_vectorMock = nullptr;
+        ASSERT_EQ(initT2MarkerComponentMap(), T2ERROR_SUCCESS);
+        ASSERT_EQ(Vector_Create(&profiles), T2ERROR_SUCCESS);
+        test_set_profile_list(profiles);
+    }
+
+    void TearDown() override {
+        test_reset_profile_list();
+        if(profiles) {
+            Vector_Destroy(profiles, freeProfile);
+        }
+        clearT2MarkerComponentMap();
+        destroyT2MarkerComponentMap();
+        ProfileTest::TearDown();
+    }
+
+    Profile *addTestProfile(const char *name, const char *markerName = nullptr) {
+        Profile *profile = (Profile *)calloc(1, sizeof(Profile));
+        EXPECT_NE(profile, nullptr);
+        profile->name = strdup(name);
+        profile->hash = strdup("hash");
+        profile->reportingInterval = 60;
+        profile->activationTimeoutPeriod = 3600;
+        Vector_Create(&profile->eMarkerList);
+        Vector_Create(&profile->gMarkerList);
+        Vector_Create(&profile->triggerConditionList);
+        pthread_mutex_init(&profile->eventMutex, nullptr);
+        if(markerName) {
+            EventMarker *marker = (EventMarker *)calloc(1, sizeof(EventMarker));
+            marker->markerName = strdup(markerName);
+            marker->compName = strdup("lifecycle_comp");
+            marker->mType = MTYPE_ABSOLUTE;
+            Vector_PushBack(profile->eMarkerList, marker);
+        }
+        EXPECT_EQ(addProfile(profile), T2ERROR_SUCCESS);
+        return profile;
+    }
+
+    EventMarker *addTimestampedMarker(Profile *profile, const char *markerName, MarkerType type) {
+        EventMarker *marker = (EventMarker *)calloc(1, sizeof(EventMarker));
+        marker->markerName = strdup(markerName);
+        marker->mType = type;
+        marker->reportTimestampParam = REPORTTIMESTAMP_UNIXEPOCH;
+        if(type == MTYPE_ACCUMULATE) {
+            Vector_Create(&marker->u.accumulatedValues);
+            Vector_Create(&marker->accumulatedTimestamp);
+        }
+        Vector_PushBack(profile->eMarkerList, marker);
+        return marker;
+    }
+};
+
+// Enabling registers with the scheduler once, ignores duplicates, and publishes event markers.
+TEST_F(ProfileLifecycleTest, EnableProfile_RegistersWithSchedulerOnceAndPublishesEventMarkers) {
+    Profile *profile = addTestProfile("EnableProfile", "EnableMarker");
+    EXPECT_CALL(*g_schedulerMock, registerProfileWithScheduler(StrEq("EnableProfile"), 60u, 3600u, false, true, false, 0u, _))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+
+    EXPECT_EQ(enableProfile("EnableProfile"), T2ERROR_SUCCESS);
+    EXPECT_TRUE(profile->enable);
+    EXPECT_TRUE(isProfileEnabled("EnableProfile"));
+    EXPECT_EQ(enableProfile("EnableProfile"), T2ERROR_SUCCESS);
+
+    Vector *markers = nullptr;
+    getComponentMarkerList("lifecycle_comp", (void **)&markers);
+    ASSERT_NE(markers, nullptr);
+    ASSERT_EQ(Vector_Size(markers), 1u);
+    EXPECT_STREQ(static_cast<char *>(Vector_At(markers, 0)), "EnableMarker");
+    Vector_Destroy(markers, free);
+}
+
+// A scheduler registration failure leaves the profile disabled; unknown names fail.
+TEST_F(ProfileLifecycleTest, EnableProfile_SchedulerRegistrationFailureLeavesProfileDisabled) {
+    Profile *profile = addTestProfile("RegistrationFails");
+    EXPECT_CALL(*g_schedulerMock, registerProfileWithScheduler(StrEq("RegistrationFails"), _, _, _, _, _, _, _))
+        .WillOnce(Return(T2ERROR_FAILURE));
+
+    EXPECT_EQ(enableProfile("RegistrationFails"), T2ERROR_FAILURE);
+    EXPECT_FALSE(profile->enable);
+    EXPECT_FALSE(isProfileEnabled("RegistrationFails"));
+    EXPECT_EQ(enableProfile("MissingProfile"), T2ERROR_FAILURE);
+    EXPECT_FALSE(isProfileEnabled("MissingProfile"));
+}
+
+// Disable handles plain and threaded profiles; generate-now profiles are flagged for deletion instead.
+TEST_F(ProfileLifecycleTest, DisableProfile_DisablesNormalProfilesAndFlagsGenerateNowForDeletion) {
+    Profile *normal = addTestProfile("NormalProfile");
+    normal->enable = true;
+    normal->isSchedulerstarted = true;
+    Profile *threaded = addTestProfile("ThreadedProfile");
+    threaded->enable = true;
+    threaded->threadExists = true;
+    Profile *oneShot = addTestProfile("OneShotProfile");
+    oneShot->enable = true;
+    oneShot->generateNow = true;
+    bool deleteRequired = false;
+
+    EXPECT_EQ(disableProfile("NormalProfile", &deleteRequired), T2ERROR_SUCCESS);
+    EXPECT_FALSE(deleteRequired);
+    EXPECT_FALSE(normal->enable);
+    EXPECT_FALSE(normal->isSchedulerstarted);
+
+    EXPECT_EQ(disableProfile("ThreadedProfile", &deleteRequired), T2ERROR_SUCCESS);
+    EXPECT_FALSE(deleteRequired);
+    EXPECT_FALSE(threaded->enable);
+
+    EXPECT_EQ(disableProfile("OneShotProfile", &deleteRequired), T2ERROR_SUCCESS);
+    EXPECT_TRUE(deleteRequired);
+    EXPECT_TRUE(oneShot->enable);
+
+    EXPECT_EQ(disableProfile("MissingProfile", &deleteRequired), T2ERROR_FAILURE);
+}
+
+// Deleting unregisters and removes only the named profile; a repeat delete fails.
+TEST_F(ProfileLifecycleTest, DeleteProfile_UnregistersAndRemovesOnlyTheNamedProfile) {
+    Profile *removed = addTestProfile("DeleteMe", "DeleteMarker");
+    removed->enable = true;
+    removed->isSchedulerstarted = true;
+    addTestProfile("KeepMe");
+    EXPECT_CALL(*g_schedulerMock, unregisterProfileFromScheduler(StrEq("DeleteMe")))
+        .WillOnce(Return(T2ERROR_FAILURE));
+
+    EXPECT_EQ(deleteProfile("DeleteMe"), T2ERROR_SUCCESS);
+    EXPECT_EQ(getProfileCount(), 1);
+    bool exists = true;
+    EXPECT_EQ(profileWithNameExists("DeleteMe", &exists), T2ERROR_PROFILE_NOT_FOUND);
+    EXPECT_FALSE(exists);
+    EXPECT_EQ(profileWithNameExists("KeepMe", &exists), T2ERROR_SUCCESS);
+    EXPECT_TRUE(exists);
+    EXPECT_EQ(deleteProfile("DeleteMe"), T2ERROR_FAILURE);
+}
+
+// Delete-all unregisters every profile and leaves an empty list.
+TEST_F(ProfileLifecycleTest, DeleteAllProfiles_UnregistersEveryProfileAndEmptiesList) {
+    addTestProfile("DeleteAllA");
+    addTestProfile("DeleteAllB");
+    EXPECT_CALL(*g_schedulerMock, unregisterProfileFromScheduler(_))
+        .Times(2)
+        .WillRepeatedly(Return(T2ERROR_SUCCESS));
+
+    EXPECT_EQ(deleteAllProfiles(false), T2ERROR_SUCCESS);
+    // deleteAllProfiles destroys the original vector and replaces it.
+    profiles = nullptr;
+    EXPECT_EQ(getProfileCount(), 0);
+}
+
+// The profile hash map and count report every profile in the list.
+TEST_F(ProfileLifecycleTest, ProfileHashMap_ListsEveryProfileHash) {
+    addTestProfile("HashA");
+    addTestProfile("HashB");
+
+    EXPECT_EQ(getProfileCount(), 2);
+    hash_map_t *hashes = getProfileHashMap();
+    ASSERT_NE(hashes, nullptr);
+    EXPECT_EQ(hash_map_count(hashes), 2u);
+    EXPECT_STREQ(static_cast<char *>(hash_map_get(hashes, "HashA")), "hash");
+    EXPECT_STREQ(static_cast<char *>(hash_map_get(hashes, "HashB")), "hash");
+    hash_map_destroy(hashes, freeHashElementWithData);
+}
+
+// Component-map refresh publishes markers only from enabled profiles.
+TEST_F(ProfileLifecycleTest, UpdateMarkerComponentMap_AddsMarkersOnlyForEnabledProfiles) {
+    Profile *enabled = addTestProfile("MapEnabled", "MapEnabledMarker");
+    enabled->enable = true;
+    addTestProfile("MapDisabled", "MapDisabledMarker");
+
+    updateMarkerComponentMap();
+
+    Vector *markers = nullptr;
+    getComponentMarkerList("lifecycle_comp", (void **)&markers);
+    ASSERT_NE(markers, nullptr);
+    ASSERT_EQ(Vector_Size(markers), 1u);
+    EXPECT_STREQ(static_cast<char *>(Vector_At(markers, 0)), "MapEnabledMarker");
+    Vector_Destroy(markers, free);
+}
+
+// The log-upload interrupt goes only to profiles that have grep markers.
+TEST_F(ProfileLifecycleTest, SendLogUploadInterrupt_NotifiesOnlyProfilesWithGrepMarkers) {
+    Profile *withGrep = addTestProfile("GrepProfile");
+    GrepMarker *grep = (GrepMarker *)calloc(1, sizeof(GrepMarker));
+    grep->markerName = strdup("GrepMarker");
+    grep->searchString = strdup("pattern");
+    Vector_PushBack(withGrep->gMarkerList, grep);
+    addTestProfile("NoGrepProfile");
+    EXPECT_CALL(*g_schedulerMock, SendInterruptToTimeoutThread(StrEq("GrepProfile"), true))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+
+    sendLogUploadInterruptToScheduler(true);
+}
+
+// NotifyTimeout restarts the report thread only for enabled profiles with no report in progress.
+TEST_F(ProfileLifecycleTest, NotifyTimeout_SignalsExistingReportThreadOnlyForIdleEnabledProfiles) {
+    Profile *profile = addTestProfile("TimeoutProfile");
+
+    NotifyTimeout("MissingProfile", false);
+    NotifyTimeout("TimeoutProfile", true);
+    EXPECT_FALSE(profile->reportInProgress);
+
+    profile->enable = true;
+    profile->threadExists = true;
+    NotifyTimeout("TimeoutProfile", true);
+    EXPECT_TRUE(profile->reportInProgress);
+    EXPECT_TRUE(profile->bClearSeekMap);
+    EXPECT_TRUE(profile->restartRequested);
+
+    profile->restartRequested = false;
+    NotifyTimeout("TimeoutProfile", false);
+    EXPECT_FALSE(profile->restartRequested);
+    EXPECT_TRUE(profile->bClearSeekMap);
+}
+
+// Events for unknown profiles, disabled profiles or unmatched markers are rejected.
+TEST_F(ProfileLifecycleTest, StoreMarkerEvent_RejectsUnknownDisabledAndUnmatchedEvents) {
+    Profile *profile = addTestProfile("StoreProfile", "KnownMarker");
+    T2Event event = {};
+    event.name = const_cast<char *>("KnownMarker");
+    event.value = const_cast<char *>("value");
+
+    EXPECT_EQ(Profile_storeMarkerEvent(nullptr, &event), T2ERROR_FAILURE);
+    EXPECT_EQ(Profile_storeMarkerEvent("UnknownProfile", &event), T2ERROR_FAILURE);
+    EXPECT_EQ(Profile_storeMarkerEvent("StoreProfile", &event), T2ERROR_FAILURE);
+
+    profile->enable = true;
+    event.name = const_cast<char *>("OtherMarker");
+    EXPECT_EQ(Profile_storeMarkerEvent("StoreProfile", &event), T2ERROR_FAILURE);
+
+    event.name = const_cast<char *>("KnownMarker");
+    EXPECT_EQ(Profile_storeMarkerEvent("StoreProfile", &event), T2ERROR_SUCCESS);
+    EventMarker *marker = static_cast<EventMarker *>(Vector_At(profile->eMarkerList, 0));
+    EXPECT_STREQ(marker->u.markerValue, "value");
+}
+
+// Absolute markers keep the latest value and timestamp; a null value leaves it unchanged.
+TEST_F(ProfileLifecycleTest, StoreMarkerEvent_AbsoluteReplacesValueAndRecordsTimestamp) {
+    Profile *profile = addTestProfile("AbsoluteProfile");
+    profile->enable = true;
+    EventMarker *marker = addTimestampedMarker(profile, "AbsoluteMarker", MTYPE_ABSOLUTE);
+    T2Event event = {};
+    event.name = const_cast<char *>("AbsoluteMarker");
+
+    event.value = const_cast<char *>("first");
+    EXPECT_EQ(Profile_storeMarkerEvent("AbsoluteProfile", &event), T2ERROR_SUCCESS);
+    event.value = const_cast<char *>("second");
+    EXPECT_EQ(Profile_storeMarkerEvent("AbsoluteProfile", &event), T2ERROR_SUCCESS);
+    EXPECT_STREQ(marker->u.markerValue, "second");
+    EXPECT_STREQ(marker->markerName_CT, "AbsoluteMarker_CT");
+    ASSERT_NE(marker->timestamp, nullptr);
+    EXPECT_GT(strtol(marker->timestamp, nullptr, 10), 0);
+
+    event.value = nullptr;
+    EXPECT_EQ(Profile_storeMarkerEvent("AbsoluteProfile", &event), T2ERROR_SUCCESS);
+    EXPECT_STREQ(marker->u.markerValue, "second");
+}
+
+// Accumulate markers record timestamps, append a limit message at MAX_ACCUMULATE, then drop further values.
+TEST_F(ProfileLifecycleTest, StoreMarkerEvent_AccumulateRecordsTimestampsAndStopsAtLimit) {
+    Profile *profile = addTestProfile("AccumulateProfile");
+    profile->enable = true;
+    EventMarker *marker = addTimestampedMarker(profile, "AccumulateMarker", MTYPE_ACCUMULATE);
+    T2Event event = {};
+    event.name = const_cast<char *>("AccumulateMarker");
+    event.value = const_cast<char *>("sample");
+
+    EXPECT_EQ(Profile_storeMarkerEvent("AccumulateProfile", &event), T2ERROR_SUCCESS);
+    EXPECT_STREQ(marker->markerName_CT, "AccumulateMarker_CT");
+    for(int i = 1; i < MAX_ACCUMULATE; i++) {
+        ASSERT_EQ(Profile_storeMarkerEvent("AccumulateProfile", &event), T2ERROR_SUCCESS);
+    }
+    EXPECT_EQ(Vector_Size(marker->u.accumulatedValues), (size_t)MAX_ACCUMULATE);
+    EXPECT_EQ(Vector_Size(marker->accumulatedTimestamp), (size_t)MAX_ACCUMULATE);
+
+    EXPECT_EQ(Profile_storeMarkerEvent("AccumulateProfile", &event), T2ERROR_SUCCESS);
+    ASSERT_EQ(Vector_Size(marker->u.accumulatedValues), (size_t)MAX_ACCUMULATE + 1);
+    EXPECT_STREQ(static_cast<char *>(Vector_At(marker->u.accumulatedValues, MAX_ACCUMULATE)), MAX_ACCUMULATE_MSG);
+
+    EXPECT_EQ(Profile_storeMarkerEvent("AccumulateProfile", &event), T2ERROR_SUCCESS);
+    EXPECT_EQ(Vector_Size(marker->u.accumulatedValues), (size_t)MAX_ACCUMULATE + 1);
+}
+
+static bool g_reportCompleteCallbackRan = false;
+static void recordReportComplete(char *) {
+    g_reportCompleteCallbackRan = true;
+}
+
+// Runs the real report thread; real file I/O is used so report caching can touch persistence.
+class ProfileReportThreadTest : public ProfileLifecycleTest {
+protected:
+    void SetUp() override {
+        ProfileLifecycleTest::SetUp();
+        delete g_fileIOMock;
+        g_fileIOMock = nullptr;
+        delete g_systemMock;
+        g_systemMock = nullptr;
+        g_reportCompleteCallbackRan = false;
+        EXPECT_CALL(*g_schedulerMock, getLapsedTime(_, _, _)).WillRepeatedly(Return(0));
+        EXPECT_CALL(*g_schedulerMock, unregisterProfileFromScheduler(_)).WillRepeatedly(Return(T2ERROR_SUCCESS));
+    }
+
+    Profile *addReportProfile(const char *name, const char *protocol = "HTTP") {
+        Profile *profile = addTestProfile(name);
+        profile->enable = true;
+        profile->encodingType = strdup("JSON");
+        profile->protocol = protocol ? strdup(protocol) : nullptr;
+        profile->RootName = strdup("Report");
+        profile->jsonEncoding = (JSONEncoding *)calloc(1, sizeof(JSONEncoding));
+        profile->jsonEncoding->reportFormat = JSONRF_KEYVALUEPAIR;
+        profile->grepSeekProfile = createGrepSeekProfile(0);
+        Vector_Create(&profile->cachedReportList);
+        profile->t2HTTPDest = (T2HTTP *)calloc(1, sizeof(T2HTTP));
+        profile->t2HTTPDest->URL = strdup("https://collector.example/upload");
+        pthread_mutex_init(&profile->reportInProgressMutex, nullptr);
+        pthread_cond_init(&profile->reportInProgressCond, nullptr);
+        pthread_mutex_init(&profile->triggerCondMutex, nullptr);
+        return profile;
+    }
+
+    EventMarker *addAbsoluteMarker(Profile *profile, const char *markerName, const char *value) {
+        EventMarker *marker = (EventMarker *)calloc(1, sizeof(EventMarker));
+        marker->markerName = strdup(markerName);
+        marker->mType = MTYPE_ABSOLUTE;
+        marker->u.markerValue = strdup(value);
+        Vector_PushBack(profile->eMarkerList, marker);
+        return marker;
+    }
+
+    // Waits on the profile's own condition until the current report pass finishes.
+    bool waitForReport(Profile *profile) {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 10;
+        int rc = 0;
+        pthread_mutex_lock(&profile->reportInProgressMutex);
+        while(profile->reportInProgress && rc == 0) {
+            rc = pthread_cond_timedwait(&profile->reportInProgressCond, &profile->reportInProgressMutex, &deadline);
+        }
+        bool finished = !profile->reportInProgress;
+        pthread_mutex_unlock(&profile->reportInProgressMutex);
+        return finished;
+    }
+
+    // Runs one report pass, then deleteProfile stops and joins the report thread.
+    void runReportAndDelete(Profile *profile) {
+        std::string name = profile->name;
+        NotifyTimeout(name.c_str(), false);
+        ASSERT_TRUE(waitForReport(profile));
+        ASSERT_EQ(deleteProfile(name.c_str()), T2ERROR_SUCCESS);
+    }
+};
+
+// A pass builds the JSON report from event markers and uploads it to the configured HTTP URL.
+TEST_F(ProfileReportThreadTest, ReportThread_BuildsJsonReportAndUploadsOverHttp) {
+    Profile *profile = addReportProfile("UploadProfile");
+    addAbsoluteMarker(profile, "StatusMarker", "online");
+    std::string url;
+    std::string payload;
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _))
+        .WillOnce(Invoke([&](char *httpUrl, char *report) {
+            url = httpUrl;
+            payload = report;
+            return T2ERROR_SUCCESS;
+        }));
+
+    runReportAndDelete(profile);
+
+    EXPECT_EQ(url, "https://collector.example/upload");
+    EXPECT_THAT(payload, ::testing::HasSubstr("\"Report\""));
+    EXPECT_THAT(payload, ::testing::HasSubstr("\"StatusMarker\":\"online\""));
+}
+
+// A failed upload is cached (trimming at the limit) and flushed after the next successful upload.
+TEST_F(ProfileReportThreadTest, ReportThread_CachesFailedReportAndFlushesItAfterSuccessfulUpload) {
+    Profile *profile = addReportProfile("CacheProfile");
+    EventMarker *marker = addAbsoluteMarker(profile, "CacheMarker", "first");
+    for(int i = 0; i < MAX_CACHED_REPORTS + 1; i++) {
+        Vector_PushBack(profile->cachedReportList, strdup("old"));
+    }
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _))
+        .WillOnce(Return(T2ERROR_FAILURE))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+    EXPECT_CALL(*g_profileMock, sendCachedReportsOverHTTP(_, _))
+        .WillOnce(Return(T2ERROR_SUCCESS));
+
+    NotifyTimeout("CacheProfile", false);
+    ASSERT_TRUE(waitForReport(profile));
+    ASSERT_EQ(Vector_Size(profile->cachedReportList), (size_t)MAX_CACHED_REPORTS);
+    EXPECT_THAT(static_cast<char *>(Vector_At(profile->cachedReportList, MAX_CACHED_REPORTS - 1)),
+                ::testing::HasSubstr("REPORT_TYPE"));
+
+    marker->u.markerValue = strdup("second");
+    runReportAndDelete(profile);
+    removeProfileFromDisk(CACHED_MESSAGE_PATH, "CacheProfile");
+}
+
+// With no data to report, the pass ends without any upload.
+TEST_F(ProfileReportThreadTest, ReportThread_SkipsUploadWhenThereIsNothingToReport) {
+    Profile *profile = addReportProfile("EmptyProfile");
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _)).Times(0);
+
+    runReportAndDelete(profile);
+}
+
+// Unsupported report formats, incomplete profiles and unsupported protocols never upload.
+TEST_F(ProfileReportThreadTest, ReportThread_RejectsUnsupportedFormatIncompleteAndUnknownProtocolProfiles) {
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _)).Times(0);
+
+    Profile *hierarchy = addReportProfile("HierarchyProfile");
+    hierarchy->jsonEncoding->reportFormat = JSONRF_OBJHIERARCHY;
+    addAbsoluteMarker(hierarchy, "Marker", "value");
+    runReportAndDelete(hierarchy);
+
+    Profile *incomplete = addReportProfile("IncompleteProfile", nullptr);
+    addAbsoluteMarker(incomplete, "Marker", "value");
+    runReportAndDelete(incomplete);
+
+    Profile *unknown = addReportProfile("UnknownProtocolProfile", "FTP");
+    addAbsoluteMarker(unknown, "Marker", "value");
+    runReportAndDelete(unknown);
+}
+
+// A max upload latency delays the upload until the computed deadline, then sends once.
+TEST_F(ProfileReportThreadTest, ReportThread_HonoursMaxUploadLatencyBeforeUploading) {
+    Profile *profile = addReportProfile("LatencyProfile");
+    profile->maxUploadLatency = 2;
+    addAbsoluteMarker(profile, "LatencyMarker", "value");
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _)).WillOnce(Return(T2ERROR_SUCCESS));
+
+    runReportAndDelete(profile);
+}
+
+// A trigger-condition report includes the condition payload and notifies the completion callback.
+TEST_F(ProfileReportThreadTest, ReportThread_IncludesTriggerConditionAndNotifiesCompletion) {
+    Profile *profile = addReportProfile("TriggerProfile");
+    profile->callBackOnReportGenerationComplete = recordReportComplete;
+    profile->jsonReportObj = cJSON_CreateObject();
+    cJSON_AddStringToObject(profile->jsonReportObj, "TriggerRef", "Device.Trigger.Value");
+    pthread_mutex_lock(&profile->triggerCondMutex);
+    profile->triggerReportOnCondition = true;
+    std::string payload;
+    EXPECT_CALL(*g_profileMock, sendReportOverHTTP(_, _))
+        .WillOnce(Invoke([&](char *, char *report) {
+            payload = report;
+            return T2ERROR_SUCCESS;
+        }));
+
+    runReportAndDelete(profile);
+
+    EXPECT_THAT(payload, ::testing::HasSubstr("TriggerRef"));
+    EXPECT_TRUE(g_reportCompleteCallbackRan);
 }
 
 class ProfileMarkerStorageTest : public ProfileTest,
@@ -1641,4 +2180,3 @@ TEST_F(ProfileTest, createComponentDataElements) {
     EXPECT_CALL(*g_vectorMock, Vector_Size(_)).Times(::testing::AtMost(1)).WillRepeatedly(Return(0));
     createComponentDataElements();
 }
-

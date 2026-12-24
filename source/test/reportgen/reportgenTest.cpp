@@ -614,6 +614,62 @@ TEST_F(reportgenTestFixture, encodeGrepResultInJSON3)
       Vector_Destroy(grepResult, freeGResult);
 }
 
+// Absolute grep markers report the regex match, or an empty value when nothing matches.
+TEST_F(reportgenTestFixture, encodeGrepResultInJSON_RegexCaptureAndNonmatch)
+{
+    Vector *grepResult = nullptr;
+    ASSERT_EQ(Vector_Create(&grepResult), T2ERROR_SUCCESS);
+
+    GrepMarker *matchingMarker = (GrepMarker *)calloc(1, sizeof(GrepMarker));
+    ASSERT_NE(matchingMarker, nullptr);
+    matchingMarker->markerName = strdup("MATCH");
+    matchingMarker->u.markerValue = strdup("serial-123-end");
+    matchingMarker->mType = MTYPE_ABSOLUTE;
+    matchingMarker->regexParam = strdup("[0-9]+");
+    ASSERT_EQ(Vector_PushBack(grepResult, matchingMarker), T2ERROR_SUCCESS);
+
+    GrepMarker *nonmatchingMarker = (GrepMarker *)calloc(1, sizeof(GrepMarker));
+    ASSERT_NE(nonmatchingMarker, nullptr);
+    nonmatchingMarker->markerName = strdup("NO_MATCH");
+    nonmatchingMarker->u.markerValue = strdup("no digits");
+    nonmatchingMarker->mType = MTYPE_ABSOLUTE;
+    nonmatchingMarker->regexParam = strdup("[0-9]+");
+    ASSERT_EQ(Vector_PushBack(grepResult, nonmatchingMarker), T2ERROR_SUCCESS);
+
+    cJSON *valArray = (cJSON *)0x100;
+    cJSON *matchingObject = (cJSON *)0x200;
+    cJSON *nonmatchingObject = (cJSON *)0x300;
+    EXPECT_CALL(*m_reportgenMock, cJSON_CreateObject())
+        .WillOnce(Return(matchingObject))
+        .WillOnce(Return(nonmatchingObject));
+    EXPECT_CALL(*m_reportgenMock, regcomp(_, StrEq("[0-9]+"), REG_EXTENDED))
+        .Times(2)
+        .WillRepeatedly(Return(0));
+    EXPECT_CALL(*m_reportgenMock, regexec(_, StrEq("serial-123-end"), 1, _, 0))
+        .WillOnce([](const regex_t *, const char *, size_t, regmatch_t matches[], int) {
+            matches[0].rm_so = 7;
+            matches[0].rm_eo = 10;
+            return 0;
+        });
+    EXPECT_CALL(*m_reportgenMock, regexec(_, StrEq("no digits"), 1, _, 0))
+        .WillOnce(Return(REG_NOMATCH));
+    EXPECT_CALL(*m_reportgenMock, regfree(_)).Times(2);
+    EXPECT_CALL(*m_reportgenMock, cJSON_AddStringToObject(matchingObject, StrEq("MATCH"), StrEq("123")))
+        .WillOnce(Return(matchingObject));
+    EXPECT_CALL(*m_reportgenMock, cJSON_AddStringToObject(nonmatchingObject, StrEq("NO_MATCH"), StrEq("")))
+        .WillOnce(Return(nonmatchingObject));
+    EXPECT_CALL(*m_reportgenMock, cJSON_AddItemToArray(valArray, matchingObject))
+        .WillOnce(Return(true));
+    EXPECT_CALL(*m_reportgenMock, cJSON_AddItemToArray(valArray, nonmatchingObject))
+        .WillOnce(Return(true));
+
+    EXPECT_EQ(encodeGrepResultInJSON(valArray, grepResult), T2ERROR_SUCCESS);
+    EXPECT_EQ(matchingMarker->u.markerValue, nullptr);
+    EXPECT_EQ(nonmatchingMarker->u.markerValue, nullptr);
+
+    Vector_Destroy(grepResult, freeGResult);
+}
+
 TEST_F(reportgenTestFixture, encodeGrepResultInJSON4)
 {
     // Case 1: both NULL
